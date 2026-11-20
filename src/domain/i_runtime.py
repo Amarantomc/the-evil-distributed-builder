@@ -1,7 +1,7 @@
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Dict, Optional
 
 from api.job_status import JobSpec
 
@@ -15,6 +15,7 @@ class AttemptResult:
     node: Optional[str] = None
     duration_s: float = 0.0
     detail: str = ""
+    artifacts: Dict[str, dict] = field(default_factory=dict)  # path -> {sha256, size}
 
 
 class Runtime(ABC):

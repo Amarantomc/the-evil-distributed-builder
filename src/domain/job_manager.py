@@ -1,11 +1,12 @@
 
 from dataclasses import dataclass
+import os
 import time
 from typing import Dict, List, Optional
 import uuid
 
 from api.ci_service import LogChunk
-from api.job_status import TERMINAL_STATES, FailureKind, JobNotFound, JobSpec, JobState, JobStatus
+from api.job_status import TERMINAL_STATES, ArtifactNotFound, FailureKind, JobNotFound, JobSpec, JobState, JobStatus
 from domain.i_runtime import AttemptResult, Runtime
 
 
@@ -59,6 +60,7 @@ class JobManager:
         rec.status.detail = res.detail
         rec.status.finished_at = time.time()
         rec.output = res.output
+        rec.status.artifacts = dict(res.artifacts)
 
     def _get(self, job_id: str) -> _Record:
         rec = self._jobs.get(job_id)
@@ -78,3 +80,16 @@ class JobManager:
 
     def list(self) -> List[JobStatus]:
         return [self.get(j) for j in self._jobs]
+    
+    def artifact_ref(self, job_id: str, task_id: str, path: str) -> dict:
+        """Devuelve {sha256, size} del artefacto publicado por una tarea.
+
+        Cuando exista el DAG, task_id seleccionara la tarea; hoy solo hay una.
+        """
+        st = self.get(job_id)
+        if task_id != st.task_id:
+            raise ArtifactNotFound(f"task not found: {task_id}")
+        ref = st.artifacts.get(os.path.normpath(path))
+        if ref is None:
+            raise ArtifactNotFound(f"{job_id}/{task_id}/{path}")
+        return ref
