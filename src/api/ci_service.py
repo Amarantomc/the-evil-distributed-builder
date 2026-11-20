@@ -29,3 +29,9 @@ class CiService(ABC):
     @abstractmethod
     def list_jobs(self) -> List[JobStatus]:
         pass
+    @abstractmethod
+    def put_blob(self, data: bytes) -> str:
+        pass
+    @abstractmethod
+    def get_artifact(self, job_id: str, task_id: str, path: str) -> bytes:
+        pass
