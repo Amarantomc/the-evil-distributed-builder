@@ -42,6 +42,13 @@ class JobSpec:
     input_artifacts: List[ArtifactRef] = field(default_factory=list)  # artefactos de otras tareas
     outputs: List[str] = field(default_factory=list)              # rutas a publicar
 
+    @staticmethod
+    def from_dict(d: Dict) -> "JobSpec":
+        d = dict(d)
+        d["inputs"] = [ArtifactRef(**x) for x in d.get("inputs", [])]
+        d["input_artifacts"] = [ArtifactRef(**x) for x in d.get("input_artifacts", [])]
+        return JobSpec(**d)
+
 class JobNotFound(KeyError):
     pass
 

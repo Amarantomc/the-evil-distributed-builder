@@ -1,23 +1,52 @@
+from typing import List
 import ray
 import os
 import socket
 
+from domain.i_blob_store import BlobCorrupt, BlobNotFound
+from ray_runtime.artifact_store import RayBlobStore
 from worker_exec.sandbox import run_command
 @ray.remote
-def run_attempt(command: str, timeout_s: int, attempt_id: str) -> dict:
-    res = run_command(command, timeout_s, attempt_id)
+def run_attempt(command: str, timeout_s: int, attempt_id: str,
+                input_hashes: List[str], outputs: List[str]) -> dict:
+    store = RayBlobStore()
+
+    # Traer las entradas (cada una se verifica contra su hash al recibirla)
+    blobs = []
+    try:
+        for h in input_hashes:
+            blobs.append(store.get(h))
+    except BlobNotFound as e:
+        # Determinista para el usuario (hash inexistente): fallo de tarea.
+        return {"status": "TASK_FAILED", "exit_code": None, "output": "", "node": _node(),
+                "duration_s": 0.0, "detail": f"input artifact not found: {e.args[0]}",
+                "artifacts": {}}
+    except BlobCorrupt as e:
+        return {"status": "INFRA_FAILED", "exit_code": None, "output": "", "node": _node(),
+                "duration_s": 0.0, "detail": f"corrupt input artifact: {e.args[0]}",
+                "artifacts": {}}
+
+    res = run_command(command, timeout_s, attempt_id, inputs=blobs, outputs=outputs)
+
+    # Publicar artefactos (el actor hace el ray.put)
+    published = {}
+    for path, data in res.artifacts.items():
+        published[path] = {"sha256": store.put(data), "size": len(data)}
+
     if res.timed_out:
         status = "TIMEOUT"
-    elif res.exit_code == 0:
-        status = "OK"
-    else:
+    elif res.exit_code != 0 or res.error:
         status = "TASK_FAILED"
+    else:
+        status = "OK"
     return {
         "status": status,
         "exit_code": res.exit_code,
         "output": res.output,
-        "node": os.environ.get("NODE_NAME", socket.gethostname()),
+        "node": _node(),
         "duration_s": res.duration_s,
+        "detail": res.error or "",
+        "artifacts": published,
     }
 
 
@@ -26,4 +55,7 @@ def whoami(sleep_s: float = 1.0) -> str:
     """Tarea trivial para probar que Ray reparte trabajo entre nodos."""
     import time
     time.sleep(sleep_s)
+    return _node()
+
+def _node() -> str:
     return os.environ.get("NODE_NAME", socket.gethostname())
