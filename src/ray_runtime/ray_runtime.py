@@ -13,8 +13,10 @@ class RayRuntime (Runtime):
         self._max_retries = int(os.environ.get("CI_RAY_MAX_RETRIES", "0"))
 
     def submit_attempt(self, attempt_id: str, spec: JobSpec) -> str:
-        ref = run_attempt.options(num_cpus=1, max_retries=self._max_retries).remote(
-            spec.command, spec.timeout_s, attempt_id)
+        opts = {"num_cpus": 1, "max_retries": self._max_retries}
+        hashes = [a.sha256 for a in (*spec.inputs, *spec.input_artifacts)]
+        ref = run_attempt.options(**opts).remote(
+            spec.command, spec.timeout_s, attempt_id, hashes, list(spec.outputs))
         self._refs[attempt_id] = ref
         return attempt_id
 

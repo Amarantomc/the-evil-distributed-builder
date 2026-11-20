@@ -12,7 +12,7 @@ class JobManagerActor:
         self._jm = JobManager(RayRuntime())
 
     def submit(self, spec: dict) -> str:
-        return self._jm.submit(JobSpec(**spec))
+        return self._jm.submit(JobSpec.from_dict(spec))
 
     def get(self, job_id: str) -> dict:
         return self._jm.get(job_id).to_dict()
@@ -22,3 +22,8 @@ class JobManagerActor:
 
     def list(self) -> list:
         return [s.to_dict() for s in self._jm.list()]
+    
+    def artifact_ref(self, job_id: str, task_id: str, path: str) -> dict:
+        return self._jm.artifact_ref(job_id, task_id, path)
+    
+    
