@@ -89,7 +89,7 @@ def _build_spec(a, gw) -> JobSpec:
         from_jobs.append(ArtifactRef(path=path, sha256=ref["sha256"], size=ref["size"]))
 
     return JobSpec(command=a.command, timeout_s=a.timeout, client_request_id=a.request_id,
-                   outputs=a.output, inputs=inputs, input_artifacts=from_jobs, pin=a.pin)
+                   outputs=a.output, inputs=inputs, input_artifacts=from_jobs)
 
 
 def main(argv=None) -> int:
