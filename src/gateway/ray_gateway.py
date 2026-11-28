@@ -7,6 +7,7 @@ import ray
 from api.ci_service import CiService, LogChunk
 from api.job_status import ArtifactNotFound, FailureKind, JobNotFound, JobSpec, JobState, JobStatus
 from domain.i_blob_store import BlobNotFound
+from domain.spec_error import InvalidJobSpec, UnsupportedJobSpec
 from ray_runtime import cluster
 from ray_runtime.artifact_store import RayBlobStore, get_or_create_store
 from ray_runtime.executor import whoami
@@ -26,6 +27,8 @@ def _call(ref, what: str):
     except ray.exceptions.RayTaskError as e:
         if isinstance(e.cause, (JobNotFound, ArtifactNotFound)):
             raise type(e.cause)(what) from None
+        if isinstance(e.cause, (InvalidJobSpec, UnsupportedJobSpec)):
+            raise e.cause from None
         raise
 
 class RayGateway(CiService):
@@ -35,7 +38,7 @@ class RayGateway(CiService):
         self._blobs = RayBlobStore(get_or_create_store())
 
     def submit_job(self, spec: JobSpec) -> str:
-        return ray.get(self._mgr.submit.remote(asdict(spec)))
+        return _call(self._mgr.submit.remote(asdict(spec)), "submit")
 
     def get_job(self, job_id: str) -> JobStatus:
         return _to_status(_call(self._mgr.get.remote(job_id), job_id))

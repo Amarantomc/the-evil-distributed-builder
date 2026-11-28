@@ -11,6 +11,9 @@ import time
 from api.job_status import ArtifactNotFound, ArtifactRef, JobNotFound, JobSpec
 from domain.artifact import extract_for_client, pack_path, sha256_hex
 from domain.artifact_error import ArtifactError
+from domain.dag import validate_job
+from domain.pipeline import load_pipeline
+from domain.spec_error import InvalidJobSpec, UnsupportedJobSpec
 from gateway.ray_gateway import RayGateway
 
 
@@ -34,8 +37,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("submit")
-    s.add_argument("command")
-    s.add_argument("--timeout", type=int, default=60)
+    s.add_argument("command", nargs="?", default=None,
+                   help="comando de una sola tarea (alternativa a -f)")
+    s.add_argument("-f", "--file", default=None, metavar="PIPELINE",
+                   help="pipeline YAML/JSON con un DAG de tareas")
+    s.add_argument("--timeout", type=int, default=None, help="por defecto 60")
     s.add_argument("--request-id", default=None)
     s.add_argument("--wait", action="store_true")
     s.add_argument("--pin", default=None, help="forzar nodo, p.ej. ray-worker-1")
@@ -45,6 +51,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="usar un artefacto publicado por otro job")
     s.add_argument("--output", action="append", default=[], metavar="PATH",
                    help="ruta (relativa al workdir) a publicar como artefacto")
+
+    v = sub.add_parser("validate", help="valida un pipeline sin enviarlo (no necesita cluster)")
+    v.add_argument("-f", "--file", required=True, metavar="PIPELINE")
 
     st = sub.add_parser("status")
     st.add_argument("job_id")
@@ -68,7 +77,22 @@ def build_parser() -> argparse.ArgumentParser:
     ag.add_argument("--raw", action="store_true", help="guardar el tar sin extraer")
     return p
 
+def _upload(gw, local: str, dest: str) -> ArtifactRef:
+    if not os.path.lexists(local):
+        raise SystemExit(f"input: no existe {local} (recuerda: bajo /workspace en el gateway)")
+    data = pack_path(local, dest)
+    return ArtifactRef(path=dest, sha256=gw.put_blob(data), size=len(data))
+
+
 def _build_spec(a, gw) -> JobSpec:
+    if a.file:
+        if a.command or a.input or a.input_from or a.output or a.timeout is not None:
+            raise SystemExit("-f no se combina con COMMAND, --input, --input-from, --output ni --timeout")
+        spec = load_pipeline(a.file, upload=lambda local, dest: _upload(gw, local, dest))
+        spec.client_request_id = a.request_id or spec.client_request_id
+        return spec
+    if not a.command:
+        raise SystemExit("submit necesita COMMAND o -f PIPELINE")
     inputs = []
     for item in a.input:
         local, _, dest = item.partition(":")
@@ -88,14 +112,22 @@ def _build_spec(a, gw) -> JobSpec:
             raise ArtifactNotFound(f"{job}:{path}")
         from_jobs.append(ArtifactRef(path=path, sha256=ref["sha256"], size=ref["size"]))
 
-    return JobSpec(command=a.command, timeout_s=a.timeout, client_request_id=a.request_id,
+    return JobSpec(command=a.command, timeout_s=a.timeout or 60, client_request_id=a.request_id,
                    outputs=a.output, inputs=inputs, input_artifacts=from_jobs)
 
 
 def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
 
-    
+    if a.cmd == "validate":   # offline: no abre conexion con Ray
+        try:
+            order = validate_job(load_pipeline(a.file, upload=lambda l, d: ArtifactRef(d, "0" * 64)))
+        except InvalidJobSpec as e:
+            print("pipeline invalido:", *e.errors, sep="\n  - ", file=sys.stderr)
+            return 4
+        print(f"OK: {len(order)} tareas, orden: " + " -> ".join(t.id for t in order))
+        return 0
+
     gw = RayGateway()
     try:
         if a.cmd == "submit":
@@ -135,6 +167,12 @@ def main(argv=None) -> int:
     except (JobNotFound, ArtifactNotFound) as e:
         print(f"no encontrado: {e}", file=sys.stderr)
         return 2
+    except InvalidJobSpec as e:
+        print("pipeline invalido:", *e.errors, sep="\n  - ", file=sys.stderr)
+        return 4
+    except UnsupportedJobSpec as e:
+        print(f"no soportado aun: {e}", file=sys.stderr)
+        return 5
     except ArtifactError as e:
         print(f"error: {e}", file=sys.stderr)
         return 3
