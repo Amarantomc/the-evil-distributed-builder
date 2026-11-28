@@ -16,7 +16,7 @@ TERMINAL_STATES = {
     JobState.SUCCEEDED, JobState.FAILED_TASK, JobState.FAILED_INFRA, JobState.CANCELLED,
 }
 
-DEFAULT_TASK_ID = "main"  # hasta que exista el DAG, cada job tiene una unica tarea
+DEFAULT_TASK_ID = "main"  # id de la tarea de un job v1 (sin `tasks`)
 
 class FailureKind(str, Enum):
     NONE = "NONE"
@@ -34,19 +34,65 @@ class ArtifactRef:
     size: int = 0
 
 @dataclass
-class JobSpec:
+class Resources:
+    """Recursos que la tarea necesita reservados en el worker."""
+    cpus: float = 1.0
+    memory_mb: int = 0     # 0 = sin reserva de memoria
+
+    @staticmethod
+    def from_dict(d: Dict) -> "Resources":
+        return Resources(**d)
+
+
+@dataclass
+class TaskSpec:
+    """Un nodo del DAG: un comando con sus dependencias, entradas, salidas y recursos."""
+    id: str
     command: str
+    deps: List[str] = field(default_factory=list)                 # ids que deben terminar antes
+    inputs: List[ArtifactRef] = field(default_factory=list)       # ficheros del cliente
+    uses: List[str] = field(default_factory=list)                 # "task_id:ruta" de una dependencia
+    outputs: List[str] = field(default_factory=list)              # rutas a publicar
+    env: Dict[str, str] = field(default_factory=dict)
+    timeout_s: int = 60
+    resources: Resources = field(default_factory=Resources)
+
+    @staticmethod
+    def from_dict(d: Dict) -> "TaskSpec":
+        d = dict(d)
+        d["inputs"] = [ArtifactRef(**x) for x in d.get("inputs", [])]
+        d["resources"] = Resources.from_dict(d.get("resources", {}))
+        return TaskSpec(**d)
+
+
+@dataclass
+class JobSpec:
+    """Un trabajo es un conjunto de tareas (`tasks`).
+
+    Compatibilidad v1: si `tasks` esta vacio, los campos planos (command, inputs,
+    outputs...) describen una unica tarea, que `as_tasks()` expone como "main".
+    """
+    command: str = ""
     timeout_s: int = 60
     client_request_id: Optional[str] = None  # para envios idempotentes
     inputs: List[ArtifactRef] = field(default_factory=list)       # ficheros del cliente
     input_artifacts: List[ArtifactRef] = field(default_factory=list)  # artefactos de otras tareas
     outputs: List[str] = field(default_factory=list)              # rutas a publicar
+    tasks: List[TaskSpec] = field(default_factory=list)
+
+    def as_tasks(self) -> List[TaskSpec]:
+        if self.tasks:
+            return list(self.tasks)
+        return [TaskSpec(id=DEFAULT_TASK_ID, command=self.command, timeout_s=self.timeout_s,
+                         inputs=[*self.inputs, *self.input_artifacts],
+                         outputs=list(self.outputs))]
 
     @staticmethod
     def from_dict(d: Dict) -> "JobSpec":
         d = dict(d)
         d["inputs"] = [ArtifactRef(**x) for x in d.get("inputs", [])]
         d["input_artifacts"] = [ArtifactRef(**x) for x in d.get("input_artifacts", [])]
+        d["tasks"] = [TaskSpec.from_dict(x) for x in d.get("tasks", [])]
         return JobSpec(**d)
 
 class JobNotFound(KeyError):
