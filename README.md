@@ -42,3 +42,12 @@ docker exec -it ci-gateway python -m gateway.cli ping
 ```bash
 docker exec -it ci-gateway python -m gateway.cli submit "echo hola" --timeout 30 --wait 
 ```
+
+#### Validar un pipeline (DAG de tareas)
+
+```bash
+docker exec -it ci-gateway python -m gateway.cli validate -f /workspace/pipeline.yaml
+docker exec -it ci-gateway python -m gateway.cli submit -f /workspace/pipeline.yaml
+```
+
+Formato de ejemplo en `tests/fixtures/pipeline.yaml`. Tests: `PYTHONPATH=src python -m unittest discover -s tests -t .`
