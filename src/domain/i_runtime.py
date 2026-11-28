@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
-from api.job_status import JobSpec
+from api.job_status import TaskSpec
 
 
 @dataclass
@@ -21,7 +21,7 @@ class AttemptResult:
 class Runtime(ABC):
     
     @abstractmethod
-    def submit_attempt(self, attempt_id: str, spec: JobSpec) -> str:
+    def submit_attempt(self, attempt_id: str, task: TaskSpec) -> str:
          pass
 
     def poll(self, handle: str) -> Optional[AttemptResult]:

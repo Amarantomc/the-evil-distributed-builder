@@ -7,7 +7,9 @@ import uuid
 
 from api.ci_service import LogChunk
 from api.job_status import TERMINAL_STATES, ArtifactNotFound, FailureKind, JobNotFound, JobSpec, JobState, JobStatus
+from domain.dag import validate_job
 from domain.i_runtime import AttemptResult, Runtime
+from domain.spec_error import UnsupportedJobSpec
 
 
 @dataclass
@@ -36,11 +38,17 @@ class JobManager:
         # Idempotencia: mismo client_request_id -> mismo job_id
         if spec.client_request_id and spec.client_request_id in self._by_request:
             return self._by_request[spec.client_request_id]
+        # Se valida SIEMPRE antes de aceptar el job (ids, deps, ciclos, recursos...)
+        tasks = validate_job(spec)
+        if len(tasks) > 1:
+            raise UnsupportedJobSpec(
+                f"jobs with {len(tasks)} tasks are valid but the DAG scheduler is not implemented yet")
+        task = tasks[0]
         job_id = uuid.uuid4().hex[:8]
         attempt_id = f"{job_id}-a1"
-        handle = self._rt.submit_attempt(attempt_id, spec)
-        status = JobStatus(job_id=job_id, state=JobState.RUNNING,
-                           command=spec.command, submitted_at=time.time())
+        handle = self._rt.submit_attempt(attempt_id, task)
+        status = JobStatus(job_id=job_id, state=JobState.RUNNING, task_id=task.id,
+                           command=task.command, submitted_at=time.time())
         self._jobs[job_id] = _Record(spec, status, handle)
         if spec.client_request_id:
             self._by_request[spec.client_request_id] = job_id
@@ -84,7 +92,7 @@ class JobManager:
     def artifact_ref(self, job_id: str, task_id: str, path: str) -> dict:
         """Devuelve {sha256, size} del artefacto publicado por una tarea.
 
-        Cuando exista el DAG, task_id seleccionara la tarea; hoy solo hay una.
+        Hasta que exista el planificador del DAG, un job ejecuta una sola tarea.
         """
         st = self.get(job_id)
         if task_id != st.task_id:
