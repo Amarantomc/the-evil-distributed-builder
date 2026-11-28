@@ -1,7 +1,7 @@
 
 import os
 from typing import Dict, Optional
-from api.job_status import JobSpec
+from api.job_status import TaskSpec
 from domain.i_runtime import AttemptResult, Runtime
 import ray
 from ray_runtime.executor import run_attempt
@@ -12,11 +12,14 @@ class RayRuntime (Runtime):
         self._refs: Dict[str, "ray.ObjectRef"] = {}
         self._max_retries = int(os.environ.get("CI_RAY_MAX_RETRIES", "0"))
 
-    def submit_attempt(self, attempt_id: str, spec: JobSpec) -> str:
-        opts = {"num_cpus": 1, "max_retries": self._max_retries}
-        hashes = [a.sha256 for a in (*spec.inputs, *spec.input_artifacts)]
+    def submit_attempt(self, attempt_id: str, task: TaskSpec) -> str:
+        opts = {"num_cpus": task.resources.cpus, "max_retries": self._max_retries}
+        if task.resources.memory_mb:
+            opts["memory"] = task.resources.memory_mb * 1024 * 1024   # Ray usa bytes
+        hashes = [a.sha256 for a in task.inputs]
         ref = run_attempt.options(**opts).remote(
-            spec.command, spec.timeout_s, attempt_id, hashes, list(spec.outputs))
+            task.command, task.timeout_s, attempt_id, hashes, list(task.outputs),
+            dict(task.env))
         self._refs[attempt_id] = ref
         return attempt_id
 

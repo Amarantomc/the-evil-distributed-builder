@@ -32,6 +32,7 @@ def run_command(command: str, timeout_s: int, attempt_id: str,
                 work_root: Optional[str] = None,
                 inputs: Sequence[bytes] = (),
                 outputs: Sequence[str] = (),
+                env: Optional[Dict[str, str]] = None,
                 max_artifact_bytes: int = MAX_ARTIFACT_BYTES,
                 max_job_bytes: int = MAX_JOB_ARTIFACT_BYTES) -> ExecResult:
     start = time.time()
@@ -56,7 +57,7 @@ def run_command(command: str, timeout_s: int, attempt_id: str,
 
         # 3. ejecutar
         proc = subprocess.Popen(
-            command, shell=True, cwd=workdir,
+            command, shell=True, cwd=workdir, env={**os.environ, **(env or {})},
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             start_new_session=True,  # para matar todo el grupo en timeout
         )

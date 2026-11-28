@@ -1,4 +1,4 @@
-from typing import List
+from typing import Dict, List
 import ray
 import os
 import socket
@@ -8,7 +8,8 @@ from ray_runtime.artifact_store import RayBlobStore
 from worker_exec.sandbox import run_command
 @ray.remote
 def run_attempt(command: str, timeout_s: int, attempt_id: str,
-                input_hashes: List[str], outputs: List[str]) -> dict:
+                input_hashes: List[str], outputs: List[str],
+                env: Dict[str, str]) -> dict:
     store = RayBlobStore()
 
     # Traer las entradas (cada una se verifica contra su hash al recibirla)
@@ -26,7 +27,7 @@ def run_attempt(command: str, timeout_s: int, attempt_id: str,
                 "duration_s": 0.0, "detail": f"corrupt input artifact: {e.args[0]}",
                 "artifacts": {}}
 
-    res = run_command(command, timeout_s, attempt_id, inputs=blobs, outputs=outputs)
+    res = run_command(command, timeout_s, attempt_id, inputs=blobs, outputs=outputs, env=env)
 
     # Publicar artefactos (el actor hace el ray.put)
     published = {}
