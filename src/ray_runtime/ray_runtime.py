@@ -1,5 +1,4 @@
 
-import os
 from typing import Dict, Optional
 from api.job_status import TaskSpec
 from domain.i_runtime import AttemptResult, Runtime
@@ -10,10 +9,10 @@ from ray_runtime.error_mapping import map_exception
 class RayRuntime (Runtime):
     def __init__(self):
         self._refs: Dict[str, "ray.ObjectRef"] = {}
-        self._max_retries = int(os.environ.get("CI_RAY_MAX_RETRIES", "0"))
 
     def submit_attempt(self, attempt_id: str, task: TaskSpec) -> str:
-        opts = {"num_cpus": task.resources.cpus, "max_retries": self._max_retries}
+        # JobManager owns retries so every physical execution is recorded once.
+        opts = {"num_cpus": task.resources.cpus, "max_retries": 0}
         if task.resources.memory_mb:
             opts["memory"] = task.resources.memory_mb * 1024 * 1024   # Ray usa bytes
         hashes = [a.sha256 for a in task.inputs]
