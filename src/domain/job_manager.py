@@ -6,7 +6,7 @@ from typing import Dict, List, Optional
 import uuid
 
 from api.ci_service import LogChunk
-from api.job_status import TERMINAL_STATES, ArtifactNotFound, FailureKind, JobNotFound, JobSpec, JobState, JobStatus
+from api.job_status import AttemptRecord, TERMINAL_STATES, ArtifactNotFound, FailureKind, JobNotFound, JobSpec, JobState, JobStatus
 from domain.dag import validate_job
 from domain.i_runtime import AttemptResult, Runtime
 from domain.spec_error import UnsupportedJobSpec
@@ -18,6 +18,8 @@ class _Record:
     status: JobStatus
     handle: str
     output: str = ""
+    retry_at: Optional[float] = None
+    attempt_started_at: float = 0.0
 
 
 _STATUS_MAP = {
@@ -25,6 +27,8 @@ _STATUS_MAP = {
     "TASK_FAILED": (JobState.FAILED_TASK, FailureKind.TASK),
     "TIMEOUT": (JobState.FAILED_TASK, FailureKind.TIMEOUT),
     "INFRA_FAILED": (JobState.FAILED_INFRA, FailureKind.INFRA),
+    "WORKER_FAILED": (JobState.FAILED_INFRA, FailureKind.WORKER),
+    "NETWORK_FAILED": (JobState.FAILED_INFRA, FailureKind.NETWORK),
 }
 
 
@@ -49,26 +53,46 @@ class JobManager:
         handle = self._rt.submit_attempt(attempt_id, task)
         status = JobStatus(job_id=job_id, state=JobState.RUNNING, task_id=task.id,
                            command=task.command, submitted_at=time.time())
-        self._jobs[job_id] = _Record(spec, status, handle)
+        self._jobs[job_id] = _Record(spec, status, handle, attempt_started_at=time.time())
         if spec.client_request_id:
             self._by_request[spec.client_request_id] = job_id
         return job_id
 
     def _refresh(self, rec: _Record) -> None:
-        if rec.status.state in TERMINAL_STATES:
+        if rec.status.state in TERMINAL_STATES and rec.retry_at is None:
+            return
+        now = time.time()
+        if rec.retry_at is not None:
+            if now < rec.retry_at:
+                return
+            task = validate_job(rec.spec)[0]
+            attempt_no = len(rec.status.attempts) + 1
+            rec.handle = self._rt.submit_attempt(f"{rec.status.job_id}-a{attempt_no}", task)
+            rec.attempt_started_at = now
+            rec.retry_at = None
+            rec.status.state = JobState.RUNNING
             return
         res: Optional[AttemptResult] = self._rt.poll(rec.handle)
         if res is None:
             return
         state, kind = _STATUS_MAP.get(res.status, (JobState.FAILED_INFRA, FailureKind.INFRA))
+        rec.status.attempts.append(AttemptRecord(
+            attempt=len(rec.status.attempts) + 1, node=res.node, cause=kind,
+            duration_s=res.duration_s if res.duration_s > 0 else now - rec.attempt_started_at,
+            detail=res.detail, exit_code=res.exit_code))
         rec.status.state = state
         rec.status.failure_kind = kind
         rec.status.exit_code = res.exit_code
         rec.status.node = res.node
         rec.status.detail = res.detail
-        rec.status.finished_at = time.time()
+        rec.status.finished_at = now
         rec.output = res.output
         rec.status.artifacts = dict(res.artifacts)
+        task = validate_job(rec.spec)[0]
+        retries_used = len(rec.status.attempts) - 1
+        if kind in task.retry.on and retries_used < task.retry.max:
+            rec.status.finished_at = None
+            rec.retry_at = now + task.retry.backoff_s
 
     def _get(self, job_id: str) -> _Record:
         rec = self._jobs.get(job_id)
@@ -83,7 +107,7 @@ class JobManager:
     def logs(self, job_id: str, from_offset: int = 0) -> LogChunk:
         rec = self._get(job_id)
         lines = rec.output.splitlines()
-        finished = rec.status.state in TERMINAL_STATES
+        finished = rec.status.state in TERMINAL_STATES and rec.retry_at is None
         return LogChunk(lines=lines[from_offset:], next_offset=len(lines), finished=finished)
 
     def list(self) -> List[JobStatus]:
