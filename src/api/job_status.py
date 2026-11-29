@@ -21,6 +21,7 @@ DEFAULT_TASK_ID = "main"  # id de la tarea de un job v1 (sin `tasks`)
 class FailureKind(str, Enum):
     NONE = "NONE"
     TASK = "TASK"
+    WORKER = "WORKER"
     INFRA = "INFRA"
     NETWORK = "NETWORK"   
     TIMEOUT = "TIMEOUT"
@@ -56,13 +57,39 @@ class TaskSpec:
     env: Dict[str, str] = field(default_factory=dict)
     timeout_s: int = 60
     resources: Resources = field(default_factory=Resources)
+    retry: "RetryPolicy" = field(default_factory=lambda: RetryPolicy())
 
     @staticmethod
     def from_dict(d: Dict) -> "TaskSpec":
         d = dict(d)
         d["inputs"] = [ArtifactRef(**x) for x in d.get("inputs", [])]
         d["resources"] = Resources.from_dict(d.get("resources", {}))
+        d["retry"] = RetryPolicy.from_dict(d.get("retry", {}))
         return TaskSpec(**d)
+
+
+@dataclass
+class RetryPolicy:
+    """max is the number of retries after the initial attempt."""
+    on: List[FailureKind] = field(default_factory=lambda: [FailureKind.WORKER, FailureKind.NETWORK])
+    max: int = 3
+    backoff_s: float = 2.0
+
+    @staticmethod
+    def from_dict(d: Dict) -> "RetryPolicy":
+        d = dict(d)
+        d["on"] = [FailureKind(x) for x in d.get("on", [FailureKind.WORKER, FailureKind.NETWORK])]
+        return RetryPolicy(**d)
+
+
+@dataclass
+class AttemptRecord:
+    attempt: int
+    node: Optional[str]
+    cause: FailureKind
+    duration_s: float = 0.0
+    detail: str = ""
+    exit_code: Optional[int] = None
 
 
 @dataclass
@@ -108,7 +135,7 @@ class JobStatus:
     failure_kind: FailureKind = FailureKind.NONE
     exit_code: Optional[int] = None
     node: Optional[str] = None
-    attempts: int = 1
+    attempts: List[AttemptRecord] = field(default_factory=list)
     submitted_at: float = 0.0
     finished_at: Optional[float] = None
     detail: str = ""
@@ -117,6 +144,7 @@ class JobStatus:
         d = asdict(self)
         d["state"] = self.state.value
         d["failure_kind"] = self.failure_kind.value
+        d["attempts"] = [dict(asdict(a), cause=a.cause.value) for a in self.attempts]
         return d
     
 
