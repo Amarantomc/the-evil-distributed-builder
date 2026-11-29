@@ -5,7 +5,7 @@ from typing import List
 import ray
 
 from api.ci_service import CiService, LogChunk
-from api.job_status import ArtifactNotFound, FailureKind, JobNotFound, JobSpec, JobState, JobStatus
+from api.job_status import ArtifactNotFound, AttemptRecord, FailureKind, JobNotFound, JobSpec, JobState, JobStatus
 from domain.i_blob_store import BlobNotFound
 from domain.spec_error import InvalidJobSpec, UnsupportedJobSpec
 from ray_runtime import cluster
@@ -18,6 +18,8 @@ def _to_status(d: dict) -> JobStatus:
     d = dict(d)
     d["state"] = JobState(d["state"])
     d["failure_kind"] = FailureKind(d["failure_kind"])
+    d["attempts"] = [AttemptRecord(**{**a, "cause": FailureKind(a["cause"])})
+                      for a in d.get("attempts", [])]
     return JobStatus(**d)
 
 def _call(ref, what: str):

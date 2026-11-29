@@ -51,3 +51,14 @@ docker exec -it ci-gateway python -m gateway.cli submit -f /workspace/pipeline.y
 ```
 
 Formato de ejemplo en `tests/fixtures/pipeline.yaml`. Tests: `PYTHONPATH=src python -m unittest discover -s tests -t .`
+
+La política opcional `retry` se configura por tarea, por ejemplo:
+
+```yaml
+retry: {on: [WORKER, NETWORK], max: 3, backoff_s: 2}
+```
+
+`max` cuenta reintentos adicionales al intento inicial. Por defecto se reintentan
+fallos `WORKER` y `NETWORK` hasta tres veces, con dos segundos de espera; `TASK`
+y `TIMEOUT` no se reintentan. El estado expone `attempts[]` con número, nodo,
+causa, duración, detalle y código de salida.
