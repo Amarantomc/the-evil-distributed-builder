@@ -44,6 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=int, default=None, help="por defecto 60")
     s.add_argument("--request-id", default=None)
     s.add_argument("--wait", action="store_true")
+    s.add_argument("--no-cache", action="store_true",
+                   help="ejecutar todas las tareas aunque haya resultado en cache")
     s.add_argument("--pin", default=None, help="forzar nodo, p.ej. ray-worker-1")
     s.add_argument("--input", action="append", default=[], metavar="LOCAL:DEST",
                    help="subir fichero/directorio del cliente al workdir de la tarea")
@@ -92,6 +94,7 @@ def _build_spec(a, gw) -> JobSpec:
             raise SystemExit("-f no se combina con COMMAND, --input, --input-from, --output ni --timeout")
         spec = load_pipeline(a.file, upload=lambda local, dest: _upload(gw, local, dest))
         spec.client_request_id = a.request_id or spec.client_request_id
+        spec.no_cache = a.no_cache
         return spec
     if not a.command:
         raise SystemExit("submit necesita COMMAND o -f PIPELINE")
@@ -115,7 +118,8 @@ def _build_spec(a, gw) -> JobSpec:
         from_jobs.append(ArtifactRef(path=path, sha256=ref["sha256"], size=ref["size"]))
 
     return JobSpec(command=a.command, timeout_s=a.timeout or 60, client_request_id=a.request_id,
-                   outputs=a.output, inputs=inputs, input_artifacts=from_jobs)
+                   outputs=a.output, inputs=inputs, input_artifacts=from_jobs,
+                   no_cache=a.no_cache)
 
 
 def main(argv=None) -> int:
