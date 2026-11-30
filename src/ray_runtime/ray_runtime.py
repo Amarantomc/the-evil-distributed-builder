@@ -1,18 +1,20 @@
 
 import os
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from api.job_status import TaskSpec
 from domain.i_runtime import AttemptResult, LogPart, Runtime
 import ray
 from ray_runtime.executor import run_attempt
 from ray_runtime.log_store import LogStoreActor
 from ray_runtime.error_mapping import map_exception
+from ray_runtime.artifact_store import RayBlobStore, get_or_create_store
 
 class RayRuntime (Runtime):
     def __init__(self):
         self._refs: Dict[str, "ray.ObjectRef"] = {}
         self._logs = LogStoreActor.remote()
         self._max_retries = int(os.environ.get("CI_RAY_MAX_RETRIES", "0"))
+        self._blobs = RayBlobStore(get_or_create_store())
 
     def submit_attempt(self, attempt_id: str, task: TaskSpec) -> str:
         opts = {"num_cpus": task.resources.cpus, "max_retries": self._max_retries}
@@ -45,3 +47,6 @@ class RayRuntime (Runtime):
 
     def drop_log(self, handle: str) -> None:
         self._logs.drop.remote(handle)
+
+    def blobs_available(self, hashes: List[str]) -> bool:
+        return all(self._blobs.has(h) for h in hashes)

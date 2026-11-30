@@ -44,7 +44,8 @@ class ScriptedRuntime(Runtime):
 
 
 def _t(id, *deps, **kw):
-    return TaskSpec(id=id, command="x", deps=list(deps), **kw)
+    # comando distinto por tarea: la cache no debe unir tareas que estos tests tratan por separado
+    return TaskSpec(id=id, command=f"cmd-{id}", deps=list(deps), **kw)
 
 
 class DagSchedulerTests(unittest.TestCase):
