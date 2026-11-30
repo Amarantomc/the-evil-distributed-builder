@@ -9,7 +9,7 @@ import heapq
 import re
 from typing import Dict, List, Optional
 
-from api.job_status import JobSpec, TaskSpec
+from api.job_status import FailureKind, JobSpec, TaskSpec
 from domain.artifact import check_rel
 from domain.artifact_error import ArtifactError
 from domain.spec_error import InvalidJobSpec
@@ -63,6 +63,12 @@ def _validate_task(t: TaskSpec, by_id: Dict[str, TaskSpec]) -> List[str]:
         e.append(f"{where}: resources.cpus must be > 0")
     if t.resources.memory_mb < 0:
         e.append(f"{where}: resources.memory must be >= 0")
+    if not isinstance(t.retry.max, int) or isinstance(t.retry.max, bool) or t.retry.max < 0:
+        e.append(f"{where}: retry.max must be a non-negative integer")
+    if not isinstance(t.retry.backoff_s, (int, float)) or isinstance(t.retry.backoff_s, bool) or t.retry.backoff_s < 0:
+        e.append(f"{where}: retry.backoff_s must be a non-negative number")
+    if any(not isinstance(kind, FailureKind) for kind in t.retry.on):
+        e.append(f"{where}: retry.on contains an unknown failure kind")
 
     seen = set()
     for d in t.deps:

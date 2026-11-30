@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import yaml
 
-from api.job_status import ArtifactRef, JobSpec, Resources, TaskSpec
+from api.job_status import ArtifactRef, FailureKind, JobSpec, Resources, RetryPolicy, TaskSpec
 from domain.artifact import check_rel
 from domain.artifact_error import ArtifactError
 from domain.dag import validate_job
@@ -34,7 +34,7 @@ Uploader = Callable[[str, str], ArtifactRef]
 
 _JOB_KEYS = {"name", "client_request_id", "tasks"}
 _TASK_KEYS = {"id", "command", "deps", "inputs", "uses", "outputs", "env",
-              "timeout_s", "resources"}
+              "timeout_s", "resources", "retry"}
 _RES_KEYS = {"cpus", "memory"}
 _MEM_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgt]?i?b?)?\s*$", re.IGNORECASE)
 _MEM_MB = {"": 1, "m": 1, "mb": 1, "mib": 1, "g": 1024, "gb": 1024, "gib": 1024,
@@ -64,7 +64,7 @@ def parse_pipeline_text(text: str, upload: Optional[Uploader] = None,
                         source: str = "pipeline") -> JobSpec:
     """Texto YAML/JSON -> JobSpec validado (lo usa la API HTTP, que no tiene un path)."""
     try:
-        doc = yaml.safe_load(text)   
+        doc = yaml.safe_load(text)
     except yaml.YAMLError as e:
         raise InvalidJobSpec([f"{source}: cannot parse file: {e}"]) from e
     return parse_pipeline(doc, upload)
@@ -178,6 +178,29 @@ def _parse_task(raw: Any, i: int, errors: List[str], pending: list) -> Optional[
     kwargs: Dict[str, Any] = {}
     if "timeout_s" in raw:
         kwargs["timeout_s"] = raw["timeout_s"]
+    retry_raw = raw.get("retry", {})
+    retry = RetryPolicy()
+    if not isinstance(retry_raw, dict):
+        errors.append(f"{where}: `retry` must be a mapping")
+    else:
+        unknown_retry = _unknown(retry_raw, {"on", "max", "backoff_s"}, f"{where} retry")
+        errors += unknown_retry
+        try:
+            on = retry_raw.get("on", [FailureKind.WORKER.value, FailureKind.NETWORK.value])
+            if not isinstance(on, list):
+                raise ValueError("retry.on must be a list")
+            retry = RetryPolicy(
+                on=[FailureKind(x) for x in on],
+                max=retry_raw.get("max", 3),
+                backoff_s=retry_raw.get("backoff_s", 2),
+            )
+            if isinstance(retry.max, bool) or not isinstance(retry.max, int) or retry.max < 0:
+                raise ValueError("retry.max must be a non-negative integer")
+            if isinstance(retry.backoff_s, bool) or not isinstance(retry.backoff_s, (int, float)) or retry.backoff_s < 0:
+                raise ValueError("retry.backoff_s must be a non-negative number")
+            retry.backoff_s = float(retry.backoff_s)
+        except (ValueError, TypeError) as e:
+            errors.append(f"{where}: invalid retry policy: {e}")
     if len(errors) > n:
         return None
     task = TaskSpec(
@@ -186,5 +209,6 @@ def _parse_task(raw: Any, i: int, errors: List[str], pending: list) -> Optional[
         uses=_str_list(raw.get("uses"), "uses", where, errors),
         outputs=_str_list(raw.get("outputs"), "outputs", where, errors),
         env=env, inputs=inputs, resources=resources, **kwargs)
+    task.retry = retry
     pending.extend((task, s, d) for s, d in local)
     return task

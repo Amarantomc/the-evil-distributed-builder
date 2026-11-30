@@ -1,6 +1,9 @@
 import unittest
+import tempfile
+import os
+import time
 
-from api.job_status import JobSpec, JobState, TaskSpec, TaskState
+from api.job_status import FailureKind, JobSpec, JobState, JobStatus, RetryPolicy, TaskSpec
 from domain.i_runtime import AttemptResult, Runtime
 from domain.job_manager import JobManager
 from domain.spec_error import InvalidJobSpec
@@ -134,8 +137,78 @@ class JobManagerTests(unittest.TestCase):
                                           TaskSpec(id="b", command="x", deps=["a"])]))
         self.assertEqual(self.rt.submitted, [])
 
+    def test_worker_failure_retries_and_records_both_attempts(self):
+        class ScriptedRuntime(FakeRuntime):
+            def __init__(self):
+                super().__init__()
+                self.results = [AttemptResult("WORKER_FAILED", node="worker-1", duration_s=1.2,
+                                              detail="worker died"),
+                                AttemptResult("OK", node="worker-2", duration_s=0.4)]
+            def poll(self, handle):
+                return self.results.pop(0) if self.results else None
+
+        rt = ScriptedRuntime()
+        jm = JobManager(rt)
+        job = jm.submit(JobSpec(tasks=[TaskSpec(id="build", command="make",
+            retry=RetryPolicy(on=[FailureKind.WORKER], max=1, backoff_s=0.03))]))
+        status = jm.get(job)
+        self.assertEqual(status.state, JobState.FAILED_INFRA)
+        self.assertTrue(status.retrying)
+        self.assertEqual(len(status.tasks[0].attempt_history), 1)
+        time.sleep(0.04)  # backoff concluido: el scheduler envía y recoge el segundo intento
+        status = jm.get(job)
+        self.assertEqual(status.state, JobState.SUCCEEDED)
+        self.assertEqual([a.node for a in status.attempts], ["worker-1", "worker-2"])
+        self.assertEqual([a.cause for a in status.attempts], [FailureKind.WORKER, FailureKind.NONE])
+        self.assertEqual(len(status.tasks[0].attempt_history), 2)
+        restored = JobStatus.from_dict(status.to_dict())
+        self.assertEqual([a.cause for a in restored.attempts], [FailureKind.WORKER, FailureKind.NONE])
+        self.assertEqual(len(restored.tasks[0].attempt_history), 2)
+
+    def test_task_failure_is_not_retried_by_default(self):
+        class FailedRuntime(FakeRuntime):
+            def poll(self, handle):
+                return AttemptResult("TASK_FAILED", exit_code=1, node="worker-1")
+
+        rt = FailedRuntime()
+        jm = JobManager(rt)
+        job = jm.submit(JobSpec(command="exit 1"))
+        status = jm.get(job)
+        self.assertEqual(status.state, JobState.FAILED_TASK)
+        self.assertEqual(len(status.attempts), 1)
+        self.assertEqual(status.attempts[0].cause, FailureKind.TASK)
+
+    def test_dag_task_retries_before_starting_its_dependants(self):
+        class RetryingRuntime(FakeRuntime):
+            def __init__(self):
+                super().__init__()
+                self.results = [AttemptResult("WORKER_FAILED", node="ray-worker-1"),
+                                AttemptResult("OK", node="ray-worker-2")]
+
+            def poll(self, handle):
+                return self.results.pop(0) if self.results else None
+
+        rt = RetryingRuntime()
+        jm = JobManager(rt)
+        job = jm.submit(JobSpec(tasks=[
+            TaskSpec(id="build", command="make",
+                     retry=RetryPolicy(on=[FailureKind.WORKER], max=1, backoff_s=0.03)),
+            TaskSpec(id="test", command="test", deps=["build"]),
+        ]))
+        status = jm.get(job)
+        self.assertTrue(status.retrying)
+        self.assertEqual(status.state, JobState.FAILED_INFRA)
+        self.assertEqual([t.id for t in status.tasks if t.state.value == "RUNNING"], ["build"])
+        time.sleep(0.04)
+        status = jm.get(job)
+        self.assertEqual(status.state, JobState.RUNNING)
+        self.assertEqual(len(status.tasks[0].attempt_history), 2)
+        self.assertIn("test", [task.id for task in rt.submitted])
 
 class SandboxEnvTests(unittest.TestCase):
     def test_env_reaches_the_command(self):
-        res = run_command("echo $GREETING", 10, "t", env={"GREETING": "hola"})
+        with tempfile.TemporaryDirectory() as work_root:
+            command = "echo %GREETING%" if os.name == "nt" else "echo $GREETING"
+            res = run_command(command, 10, "t", work_root=work_root,
+                              env={"GREETING": "hola"})
         self.assertEqual(res.output.strip(), "hola")
