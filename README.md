@@ -20,7 +20,7 @@ docker run -d --name ray-head --network ci-net --shm-size=1g -p 8265:8265 -e NOD
 
 ```bash
 
-docker run -d --name ray-worker-1 --network ci-net --shm-size=1g --cpus=2 --memory=2g -e NODE_NAME=ray-worker-1 evil-builder:latest ray start --address=ray-head:6379 --num-cpus=2 --block   
+docker run -d --name ray-worker-1 --hostname=ray-worker-1 --network ci-net --shm-size=1g --cpus=2 --memory=2g -e NODE_NAME=ray-worker-1 evil-builder:latest ray start --address=ray-head:6379 --num-cpus=2 --block
 ```
 
 * **Levantar el Gateway**

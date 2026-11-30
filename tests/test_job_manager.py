@@ -62,8 +62,10 @@ class JobManagerTests(unittest.TestCase):
             retry=RetryPolicy(on=[FailureKind.WORKER], max=1, backoff_s=0))]))
         status = jm.get(job)
         self.assertEqual(status.state, JobState.FAILED_INFRA)
+        self.assertTrue(status.retrying)
         status = jm.get(job)  # el backoff ya vencio; el scheduler envia el intento 2
         self.assertEqual(status.state, JobState.RUNNING)
+        self.assertFalse(status.retrying)
         status = jm.get(job)
         self.assertEqual(status.state, JobState.SUCCEEDED)
         self.assertEqual([a.node for a in status.attempts], ["worker-1", "worker-2"])

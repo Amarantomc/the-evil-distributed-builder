@@ -90,6 +90,8 @@ class AttemptRecord:
     duration_s: float = 0.0
     detail: str = ""
     exit_code: Optional[int] = None
+    node_id: Optional[str] = None
+    node_ip: Optional[str] = None
 
 
 @dataclass
@@ -133,6 +135,7 @@ class JobStatus:
     command: str
     task_id: str = DEFAULT_TASK_ID
     failure_kind: FailureKind = FailureKind.NONE
+    retrying: bool = False
     exit_code: Optional[int] = None
     node: Optional[str] = None
     attempts: List[AttemptRecord] = field(default_factory=list)

@@ -71,6 +71,7 @@ class JobManager:
             rec.attempt_started_at = now
             rec.retry_at = None
             rec.status.state = JobState.RUNNING
+            rec.status.retrying = False
             return
         res: Optional[AttemptResult] = self._rt.poll(rec.handle)
         if res is None:
@@ -79,7 +80,8 @@ class JobManager:
         rec.status.attempts.append(AttemptRecord(
             attempt=len(rec.status.attempts) + 1, node=res.node, cause=kind,
             duration_s=res.duration_s if res.duration_s > 0 else now - rec.attempt_started_at,
-            detail=res.detail, exit_code=res.exit_code))
+            detail=res.detail, exit_code=res.exit_code,
+            node_id=res.node_id, node_ip=res.node_ip))
         rec.status.state = state
         rec.status.failure_kind = kind
         rec.status.exit_code = res.exit_code
@@ -93,6 +95,7 @@ class JobManager:
         if kind in task.retry.on and retries_used < task.retry.max:
             rec.status.finished_at = None
             rec.retry_at = now + task.retry.backoff_s
+            rec.status.retrying = True
 
     def _get(self, job_id: str) -> _Record:
         rec = self._jobs.get(job_id)

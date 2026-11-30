@@ -2,6 +2,7 @@
 from domain.i_runtime import AttemptResult
 from api.job_status import FailureKind
 import ray.exceptions as rx
+import re
 
 
 def _types(*names):
@@ -11,9 +12,11 @@ def _types(*names):
 _WORKER_TYPES = _types("WorkerCrashedError", "NodeDiedError")
 _NETWORK_TYPES = _types("RaySystemError", "LocalRayletDiedError", "ObjectLostError")
 _DISCONNECT_TYPES = _types("RayActorError")
+_NODE_ID_RE = re.compile(r"node\s*id:\s*([0-9a-f]+)", re.IGNORECASE)
+_NODE_IP_RE = re.compile(r"node\s*ip:\s*([^\s,]+)", re.IGNORECASE)
 
 
-def map_exception(exc: BaseException) -> AttemptResult:
+def map_exception(exc: BaseException, node_metadata=None) -> AttemptResult:
     """Map Ray wrappers and their underlying causes to retry policy categories."""
     cause = exc
     seen = set()
@@ -35,4 +38,14 @@ def map_exception(exc: BaseException) -> AttemptResult:
         kind = FailureKind.INFRA
     status = "WORKER_FAILED" if kind == FailureKind.WORKER else (
         "NETWORK_FAILED" if kind == FailureKind.NETWORK else "INFRA_FAILED")
-    return AttemptResult(status=status, detail=f"{type(exc).__name__}: {exc}")
+    detail = f"{type(exc).__name__}: {exc}"
+    node_id_match = _NODE_ID_RE.search(detail)
+    node_ip_match = _NODE_IP_RE.search(detail)
+    node_id = node_id_match.group(1) if node_id_match else None
+    node_ip = node_ip_match.group(1).rstrip(".") if node_ip_match else None
+    metadata = (node_metadata or {}).get(node_id, {})
+    # Ray's error keeps IP and node ID after a node disappears. The cached
+    # node table supplies its hostname, which can be the configured container name.
+    node = metadata.get("NodeManagerHostname") or metadata.get("NodeManagerAddress") or node_ip
+    return AttemptResult(status=status, detail=detail, node=node,
+                         node_id=node_id, node_ip=node_ip or metadata.get("NodeManagerAddress"))
