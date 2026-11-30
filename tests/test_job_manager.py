@@ -139,3 +139,62 @@ class SandboxEnvTests(unittest.TestCase):
     def test_env_reaches_the_command(self):
         res = run_command("echo $GREETING", 10, "t", env={"GREETING": "hola"})
         self.assertEqual(res.output.strip(), "hola")
+
+
+class SandboxStreamingTests(unittest.TestCase):
+    def test_output_arrives_while_the_command_is_still_running(self):
+        import threading, time
+        seen = []          # (instante, texto)
+        t0 = time.time()
+        done = threading.Event()
+
+        def run():
+            run_command("echo uno; sleep 1.5; echo dos", 10, "t",
+                        on_output=lambda s: seen.append((time.time() - t0, s)))
+            done.set()
+        threading.Thread(target=run).start()
+        time.sleep(0.8)
+        self.assertFalse(done.is_set())              # el comando sigue vivo...
+        self.assertEqual("".join(s for _, s in seen), "uno\n")   # ...y ya hay salida
+        done.wait(5)
+        self.assertEqual("".join(s for _, s in seen), "uno\ndos\n")
+
+    def test_streamed_text_equals_final_output(self):
+        chunks = []
+        res = run_command("printf 'a\\nb'; echo c >&2", 10, "t", on_output=chunks.append)
+        self.assertEqual("".join(chunks), res.output)
+        self.assertEqual(res.output, "a\nbc\n")
+
+    def test_python_is_unbuffered_by_default(self):
+        chunks = []
+        run_command("python3 -c \"print('hola'); import time; time.sleep(0.2)\"", 10, "t",
+                    on_output=chunks.append)
+        self.assertEqual("".join(chunks), "hola\n")
+
+    def test_lines_before_timeout_are_kept(self):
+        chunks = []
+        res = run_command("echo antes; sleep 30", 1, "t", on_output=chunks.append)
+        self.assertTrue(res.timed_out)
+        self.assertEqual("".join(chunks), "antes\n")
+        self.assertEqual(res.output, "antes\n")
+
+    def test_truncation_keeps_draining_and_leaves_a_marker(self):
+        from worker_exec import sandbox
+        old = sandbox.MAX_OUTPUT
+        sandbox.MAX_OUTPUT = 1000
+        try:
+            res = run_command("head -c 200000 /dev/zero | tr '\\0' x; echo", 10, "t")
+        finally:
+            sandbox.MAX_OUTPUT = old
+        self.assertEqual(res.exit_code, 0)           # no se bloqueo por la tuberia llena
+        self.assertTrue(res.truncated)
+        self.assertTrue(res.output.startswith("x" * 1000))
+        self.assertTrue(res.output.rstrip().endswith("bytes]"))
+        self.assertIn("log truncated", res.output)
+        self.assertLess(len(res.output), 1200)
+
+    def test_a_failing_sink_does_not_stop_the_command(self):
+        def boom(_):
+            raise RuntimeError("sink down")
+        res = run_command("echo a; echo b", 10, "t", on_output=boom)
+        self.assertEqual((res.exit_code, res.output), (0, "a\nb\n"))
