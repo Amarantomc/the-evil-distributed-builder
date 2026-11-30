@@ -101,12 +101,15 @@ class AttemptRecord:
     attempt: int
     node: Optional[str]
     cause: FailureKind
+    attempt_id: Optional[str] = None
     duration_s: float = 0.0
     detail: str = ""
     exit_code: Optional[int] = None
     node_id: Optional[str] = None
     node_ip: Optional[str] = None
     task_id: Optional[str] = None
+    replayed: bool = False
+    replayed_from: Optional[str] = None
 
 
 @dataclass
