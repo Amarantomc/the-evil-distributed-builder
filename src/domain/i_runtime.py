@@ -16,6 +16,8 @@ class AttemptResult:
     duration_s: float = 0.0
     detail: str = ""
     artifacts: Dict[str, dict] = field(default_factory=dict)  # path -> {sha256, size}
+    log_sha256: Optional[str] = None
+    log_truncated: bool = False
 
 
 @dataclass

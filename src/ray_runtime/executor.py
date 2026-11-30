@@ -46,6 +46,8 @@ def run_attempt(command: str, timeout_s: int, attempt_id: str,
     for path, data in res.artifacts.items():
         published[path] = {"sha256": store.put(data), "size": len(data)}
 
+    log_sha = store.put(res.output.encode("utf-8")) if res.output else None   # log final persistido
+
     if res.timed_out:
         status = "TIMEOUT"
     elif res.exit_code != 0 or res.error:
@@ -60,6 +62,8 @@ def run_attempt(command: str, timeout_s: int, attempt_id: str,
         "duration_s": res.duration_s,
         "detail": res.error or "",
         "artifacts": published,
+        "log_sha256": log_sha,
+        "log_truncated": res.truncated,
     }
 
 

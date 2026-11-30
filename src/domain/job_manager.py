@@ -134,6 +134,7 @@ class JobManager:
         st.finished_at = time.time()      # momento en que lo NOTAMOS, no en que acabo
         st.duration_s = res.duration_s or None
         st.artifacts = dict(res.artifacts)
+        st.log_sha256, st.log_truncated = res.log_sha256, res.log_truncated
         t.output = res.output
         self._rt.drop_log(t.handle)       # el log final ya esta aqui; liberar el en vivo
         rec.finish_order.append(st.id)

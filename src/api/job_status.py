@@ -130,6 +130,8 @@ class TaskStatus:
     duration_s: Optional[float] = None   # lo que tardo el comando en el worker (sin cola)
     detail: str = ""
     artifacts: Dict[str, Dict] = field(default_factory=dict)  # path -> {sha256, size}
+    log_sha256: Optional[str] = None     # log final guardado como blob (dura mas que el log en vivo)
+    log_truncated: bool = False          # la salida se paso del limite y se corto
 
     def to_dict(self) -> Dict:
         d = asdict(self)

@@ -156,6 +156,13 @@ class LiveLogsTests(unittest.TestCase):
         self.rt.finish("a", output="fin\n")
         self.assertEqual(self.jm.logs(job).lines, ["[a] fin"])
 
+    def test_final_log_hash_and_truncation_flag_reach_the_task_status(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a")]))
+        self.rt.results["a"] = AttemptResult(status="OK", output="x\n", log_sha256="ab" * 32,
+                                             log_truncated=True)
+        t = self.jm.get(job).tasks[0]
+        self.assertEqual((t.log_sha256, t.log_truncated), ("ab" * 32, True))
+
     def test_runtime_without_live_logs_falls_back_to_final(self):
         rt = FakeRuntime()
         jm = JobManager(rt)
