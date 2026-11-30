@@ -32,7 +32,7 @@ from domain.spec_error import InvalidJobSpec
 # upload(local_path, dest_in_workdir) -> ArtifactRef
 Uploader = Callable[[str, str], ArtifactRef]
 
-_JOB_KEYS = {"client_request_id", "tasks"}
+_JOB_KEYS = {"name", "client_request_id", "tasks"}
 _TASK_KEYS = {"id", "command", "deps", "inputs", "uses", "outputs", "env",
               "timeout_s", "resources"}
 _RES_KEYS = {"cpus", "memory"}
@@ -57,10 +57,16 @@ def parse_memory(value: Any) -> int:
 def load_pipeline(path: str, upload: Optional[Uploader] = None) -> JobSpec:
     with open(path, encoding="utf-8") as f:
         text = f.read()
+    return parse_pipeline_text(text, upload, source=path)
+
+
+def parse_pipeline_text(text: str, upload: Optional[Uploader] = None,
+                        source: str = "pipeline") -> JobSpec:
+    """Texto YAML/JSON -> JobSpec validado (lo usa la API HTTP, que no tiene un path)."""
     try:
-        doc = yaml.safe_load(text)   # JSON es (casi) un subconjunto de YAML
+        doc = yaml.safe_load(text)   
     except yaml.YAMLError as e:
-        raise InvalidJobSpec([f"{path}: cannot parse file: {e}"]) from e
+        raise InvalidJobSpec([f"{source}: cannot parse file: {e}"]) from e
     return parse_pipeline(doc, upload)
 
 
@@ -84,7 +90,10 @@ def parse_pipeline(doc: Any, upload: Optional[Uploader] = None) -> JobSpec:
     if errors:
         raise InvalidJobSpec(errors)
 
-    spec = JobSpec(tasks=tasks, client_request_id=doc.get("client_request_id"))
+    name = doc.get("name", "")
+    if not isinstance(name, str):
+        raise InvalidJobSpec(["pipeline: `name` must be a string"])
+    spec = JobSpec(tasks=tasks, name=name, client_request_id=doc.get("client_request_id"))
     validate_job(spec)
 
     if pending:
