@@ -1,7 +1,7 @@
 import unittest
 
 from api.job_status import JobSpec, JobState, TaskSpec, TaskState
-from domain.i_runtime import AttemptResult, Runtime
+from domain.i_runtime import AttemptResult, LogPart, Runtime
 from domain.job_manager import JobManager
 from domain.spec_error import InvalidJobSpec
 from worker_exec.sandbox import run_command
@@ -31,6 +31,12 @@ class ScriptedRuntime(Runtime):
 
     def poll(self, handle):
         return self.results.get(handle)
+
+    live = {}
+
+    def read_log(self, handle, from_offset=0):
+        lines = self.live.get(handle, [])
+        return LogPart(lines[from_offset:], max(len(lines), from_offset))
 
     def finish(self, task_id, status="OK", output="", artifacts=None, duration_s=0.0):
         self.results[task_id] = AttemptResult(status=status, output=output, node="n1",
@@ -112,6 +118,50 @@ class DagSchedulerTests(unittest.TestCase):
         self.assertEqual(rest.lines, ["[a] from a"])
         self.assertTrue(rest.finished)
         self.assertEqual(self.jm.logs(job, task_id="a").lines, ["from a"])
+
+
+class LiveLogsTests(unittest.TestCase):
+    def setUp(self):
+        self.rt = ScriptedRuntime()
+        self.rt.live = {}
+        self.jm = JobManager(self.rt)
+
+    def test_running_task_serves_live_lines_by_offset(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a")]))
+        self.rt.live["a"] = ["1", "2"]
+        c = self.jm.logs(job, 0, "a")
+        self.assertEqual((c.lines, c.next_offset, c.finished, c.attempt), (["1", "2"], 2, False, 1))
+        self.rt.live["a"] = ["1", "2", "3"]
+        c = self.jm.logs(job, c.next_offset, "a")
+        self.assertEqual((c.lines, c.next_offset, c.finished), (["3"], 3, False))
+
+    def test_single_task_job_streams_without_naming_the_task(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a")]))
+        self.rt.live["a"] = ["hola"]
+        self.assertEqual(self.jm.logs(job).lines, ["hola"])
+
+    def test_switch_to_final_log_keeps_the_offset_valid(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a")]))
+        self.rt.live["a"] = ["1", "2"]
+        off = self.jm.logs(job, 0, "a").next_offset
+        self.rt.finish("a", output="1\n2\n3\n")
+        c = self.jm.logs(job, off, "a")
+        self.assertEqual((c.lines, c.next_offset, c.finished), (["3"], 3, True))
+
+    def test_pending_task_has_no_lines_and_job_view_only_has_finished_tasks(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a"), _t("b", "a")]))
+        self.rt.live["a"] = ["en vivo"]
+        self.assertEqual(self.jm.logs(job, 0, "b").lines, [])
+        self.assertEqual(self.jm.logs(job).lines, [])          # a sigue corriendo
+        self.rt.finish("a", output="fin\n")
+        self.assertEqual(self.jm.logs(job).lines, ["[a] fin"])
+
+    def test_runtime_without_live_logs_falls_back_to_final(self):
+        rt = FakeRuntime()
+        jm = JobManager(rt)
+        job = jm.submit(JobSpec(tasks=[_t("a")]))
+        c = jm.logs(job, 0, "a")
+        self.assertEqual((c.lines, c.finished), ([], False))
 
 
 class JobManagerTests(unittest.TestCase):

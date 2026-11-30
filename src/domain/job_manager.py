@@ -11,6 +11,7 @@ from api.job_status import (TASK_TERMINAL_STATES, TERMINAL_STATES, ArtifactNotFo
                             TaskState, TaskStatus)
 from domain.dag import validate_job
 from domain.i_runtime import AttemptResult, Runtime
+from domain.log_store import split_lines
 
 
 @dataclass
@@ -134,6 +135,7 @@ class JobManager:
         st.duration_s = res.duration_s or None
         st.artifacts = dict(res.artifacts)
         t.output = res.output
+        self._rt.drop_log(t.handle)       # el log final ya esta aqui; liberar el en vivo
         rec.finish_order.append(st.id)
 
     def _summarize(self, rec: _Record) -> None:
@@ -170,6 +172,9 @@ class JobManager:
 
         En un DAG, la vista del job concatena las tareas YA terminadas en orden de fin
         con prefijo `[id]`: solo se anade al final, asi los offsets siguen siendo validos.
+        Mientras una tarea corre, sus lineas salen del log en vivo del runtime; al acabar, del
+        log final (ambos se parten igual, el offset sigue valiendo). Solo se sirve el ULTIMO
+        intento, asi los reintentos no mezclan sus lineas.
         """
         rec = self._get(job_id)
         if task_id is None and len(rec.tasks) == 1:
@@ -178,13 +183,21 @@ class JobManager:
             t = rec.tasks.get(task_id)
             if t is None:
                 raise JobNotFound(f"{job_id}/{task_id}")
-            lines = t.output.splitlines()
+            attempt = t.status.attempts
+            if t.status.state is TaskState.RUNNING:
+                part = self._rt.read_log(t.handle, from_offset)
+                if part is not None:
+                    return LogChunk(lines=part.lines, next_offset=part.next_offset,
+                                    finished=False, attempt=attempt)
+            lines = split_lines(t.output)
             finished = t.status.state in TASK_TERMINAL_STATES
         else:
+            attempt = 0
             lines = [f"[{i}] {ln}" for i in rec.finish_order
-                     for ln in rec.tasks[i].output.splitlines()]
+                     for ln in split_lines(rec.tasks[i].output)]
             finished = rec.status.state in TERMINAL_STATES
-        return LogChunk(lines=lines[from_offset:], next_offset=len(lines), finished=finished)
+        return LogChunk(lines=lines[from_offset:], next_offset=max(len(lines), from_offset),
+                        finished=finished, attempt=attempt)
 
     def list(self) -> List[JobStatus]:
         return [self.get(j) for j in self._jobs]
