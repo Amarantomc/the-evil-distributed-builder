@@ -22,6 +22,7 @@ class _TaskRec:
     output: str = ""
     retry_at: Optional[float] = None
     attempt_started_at: float = 0.0
+    committed_attempt_no: int = 0
 
 
 @dataclass
@@ -94,8 +95,8 @@ class JobManager:
                         continue
                     result = self._rt.poll(task.handle)
                     if result is not None:
-                        self._finish(rec, task, result, now)
-                        progressed = True
+                        progressed = self._commit_result(
+                            rec, task, task.status.attempts, result, now) or progressed
                 elif status.state is TaskState.PENDING:
                     deps = [rec.tasks[dep].status.state for dep in task.spec.deps]
                     if any(state in _FAILED for state in deps):
@@ -122,7 +123,8 @@ class JobManager:
         attempt_no = task.status.attempts + 1
         attempt_id = f"{rec.status.job_id}-{task.spec.id}-a{attempt_no}"
         task.handle = self._rt.submit_attempt(
-            attempt_id, replace(task.spec, inputs=[*task.spec.inputs, *extra]))
+            attempt_id, replace(task.spec, inputs=[*task.spec.inputs, *extra]),
+            f"{rec.status.job_id}:{task.spec.id}", attempt_no)
         task.status.state = TaskState.RUNNING
         task.status.attempts = attempt_no
         task.status.started_at = time.time()
@@ -138,8 +140,13 @@ class JobManager:
         status.finished_at = time.time()
         rec.finish_order.append(status.id)
 
-    def _finish(self, rec: _Record, task: _TaskRec, result: AttemptResult, now: float) -> None:
+    def _commit_result(self, rec: _Record, task: _TaskRec, attempt_no: int,
+                        result: AttemptResult, now: float) -> bool:
         status = task.status
+        # A duplicate delivery or a response from an older epoch cannot mutate state.
+        if attempt_no != status.attempts or attempt_no <= task.committed_attempt_no:
+            return False
+        task.committed_attempt_no = attempt_no
         status.state, status.failure_kind = _STATUS_MAP.get(
             result.status, (TaskState.FAILED_INFRA, FailureKind.INFRA))
         status.exit_code = result.exit_code
@@ -151,11 +158,14 @@ class JobManager:
         task.output = result.output
 
         attempt = AttemptRecord(
-            attempt=status.attempts, node=result.node, cause=status.failure_kind,
+            attempt=status.attempts,
+            attempt_id=f"{rec.status.job_id}-{task.spec.id}-a{attempt_no}",
+            node=result.node, cause=status.failure_kind,
             duration_s=(result.duration_s if result.duration_s > 0
                         else max(0.0, now - task.attempt_started_at)),
             detail=result.detail, exit_code=result.exit_code,
             node_id=result.node_id, node_ip=result.node_ip, task_id=task.spec.id,
+            replayed=result.replayed, replayed_from=result.replayed_from,
         )
         status.attempt_history.append(attempt)
         rec.attempt_history.append(attempt)
@@ -169,6 +179,7 @@ class JobManager:
         else:
             task.retry_at = None
             rec.finish_order.append(status.id)
+        return True
 
     def _summarize(self, rec: _Record) -> None:
         job = rec.status
