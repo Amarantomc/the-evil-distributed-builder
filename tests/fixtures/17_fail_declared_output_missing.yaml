@@ -1,0 +1,29 @@
+# 17 - FALLO de contrato de artefactos: la tarea termina con exit 0 pero NO crea el output declarado.
+# Requiere: nada.
+# Esperado: FAILED_TASK. build = FAILED_TASK (exit code 0, pero el detalle dice que falta `dist`);
+#           test = SKIPPED; other-build y other-test = SUCCEEDED (cadena sana e independiente).
+# Prueba un caso limite: "el comando salio bien" no basta, tambien deben existir los outputs.
+name: 17-fail-declared-output-missing
+tasks:
+  - id: build
+    command: |
+      mkdir -p build
+      echo "compilado" > build/app.txt
+      echo "exit 0, pero escribi en build/ en vez de dist/"
+    outputs: [dist]
+
+  - id: test
+    command: cat dist/app.txt
+    deps: [build]
+    uses: ["build:dist"]
+
+  - id: other-build
+    command: |
+      mkdir -p dist
+      echo "ok" > dist/app.txt
+    outputs: [dist]
+
+  - id: other-test
+    command: cat dist/app.txt
+    deps: [other-build]
+    uses: ["other-build:dist"]
