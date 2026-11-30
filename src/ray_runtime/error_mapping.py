@@ -1,5 +1,5 @@
 """Clasifica fallos de transporte/ejecucion observados por el driver."""
-from domain.i_runtime import AttemptResult
+from domain.i_runtime import AttemptResult, ResultAckDroppedError
 from api.job_status import FailureKind
 import ray.exceptions as rx
 import re
@@ -24,6 +24,13 @@ def map_exception(exc: BaseException, node_metadata=None) -> AttemptResult:
         seen.add(id(cause))
         if _WORKER_TYPES and isinstance(cause, _WORKER_TYPES):
             kind = FailureKind.WORKER
+            break
+        # Ray versions differ in how they expose a remote custom exception:
+        # some keep the original object in ``cause``, others only its text.
+        if (isinstance(cause, ResultAckDroppedError) or
+                type(cause).__name__ == "ResultAckDroppedError" or
+                "ResultAckDroppedError" in str(cause)):
+            kind = FailureKind.NETWORK
             break
         if (_NETWORK_TYPES and isinstance(cause, _NETWORK_TYPES)) or (
                 _DISCONNECT_TYPES and isinstance(cause, _DISCONNECT_TYPES)):
