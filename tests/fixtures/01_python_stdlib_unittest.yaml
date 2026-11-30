@@ -1,0 +1,71 @@
+# 01 - Python puro: modulo + tests con unittest. Sin dependencias ni red.
+# Requiere: python3.
+# Esperado: SUCCEEDED (cadena de 3 tareas; cada una lee el artefacto de la anterior).
+# Sin cache: es el caso mas barato, sirve de referencia de tiempo base.
+name: 01-python-stdlib-unittest
+tasks:
+  - id: write-code
+    command: |
+      mkdir -p src tests
+      cat > src/mathlib.py <<'EOF'
+      def fib(n):
+          a, b = 0, 1
+          for _ in range(n):
+              a, b = b, a + b
+          return a
+
+
+      def is_prime(n):
+          if n < 2:
+              return False
+          i = 2
+          while i * i <= n:
+              if n % i == 0:
+                  return False
+              i += 1
+          return True
+      EOF
+      cat > tests/test_mathlib.py <<'EOF'
+      import unittest
+      from mathlib import fib, is_prime
+
+
+      class MathLibTests(unittest.TestCase):
+          def test_fib_small(self):
+              self.assertEqual([fib(i) for i in range(10)], [0, 1, 1, 2, 3, 5, 8, 13, 21, 34])
+
+          def test_fib_large(self):
+              self.assertEqual(fib(90), 2880067194370816120)
+
+          def test_primes_below_50(self):
+              self.assertEqual([n for n in range(50) if is_prime(n)],
+                               [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47])
+
+          def test_edge_cases(self):
+              self.assertFalse(is_prime(0))
+              self.assertFalse(is_prime(1))
+              self.assertTrue(is_prime(2))
+      EOF
+      echo "escritos: $(ls src tests | tr '\n' ' ')"
+    outputs: [src, tests]
+
+  - id: run-tests
+    command: python3 -m unittest discover -s tests -v
+    deps: [write-code]
+    uses: ["write-code:src", "write-code:tests"]
+    env: {PYTHONPATH: src, PYTHONDONTWRITEBYTECODE: "1"}
+
+  - id: benchmark
+    command: |
+      python3 - <<'EOF'
+      import sys, time
+      from mathlib import fib
+      sys.set_int_max_str_digits(0)   # Python 3.11+ limita a 4300 digitos la conversion int -> str
+      t = time.perf_counter()
+      digits = len(str(fib(50000)))
+      print(f"fib(50000) tiene {digits} digitos, calculado en {time.perf_counter() - t:.3f}s")
+      assert digits == 10450
+      EOF
+    deps: [run-tests, write-code]
+    uses: ["write-code:src"]
+    env: {PYTHONPATH: src, PYTHONDONTWRITEBYTECODE: "1"}
