@@ -1,0 +1,25 @@
+# 10 - FALLO DE INFRAESTRUCTURA: la tarea mata al proceso worker de Ray (kill -9 $PPID).
+# Requiere: nada. Ojo: reinicia un proceso worker de Ray; es seguro pero tarda unos segundos.
+# Esperado: FAILED_INFRA. crash-worker = FAILED_INFRA (no es culpa del codigo del usuario),
+#           after-crash = SKIPPED, before y independent = SUCCEEDED.
+# Es la diferencia clave "fallo de tarea vs fallo de worker": aqui el comando nunca llega
+# a terminar y no hay exit code. Con reintentos por tipo de fallo, esta SI seria reintentable.
+name: 10-fail-infra-worker-killed
+tasks:
+  - id: before
+    command: echo "preparacion correcta"
+
+  - id: crash-worker
+    command: |
+      echo "voy a matar al worker (pid $PPID)"
+      kill -9 $PPID
+      sleep 30
+    deps: [before]
+    timeout_s: 60
+
+  - id: after-crash
+    command: echo "nunca deberia ejecutarse"
+    deps: [crash-worker]
+
+  - id: independent
+    command: echo "esta rama no depende del crash"

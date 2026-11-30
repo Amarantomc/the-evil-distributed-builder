@@ -1,0 +1,73 @@
+# 03 - Python + 2 dependencias (jinja2, pyyaml): genera un informe HTML y lo valida.
+# Requiere: python3, pip y red (PyPI).
+# Esperado: SUCCEEDED.
+# Sin cache: jinja2 + pyyaml se instalan una vez; render y verify reutilizan el artefacto.
+name: 03-python-jinja-yaml-report
+tasks:
+  - id: install-deps
+    command: python3 -m pip install -q --disable-pip-version-check --no-compile --no-cache-dir --target deps jinja2 pyyaml
+    outputs: [deps]
+    timeout_s: 180
+
+  - id: write-inputs
+    command: |
+      mkdir -p inputs
+      cat > inputs/data.yaml <<'EOF'
+      project: evil-builder
+      builds:
+        - {id: 101, status: passed, seconds: 42}
+        - {id: 102, status: failed, seconds: 17}
+        - {id: 103, status: passed, seconds: 65}
+        - {id: 104, status: passed, seconds: 38}
+      EOF
+      cat > inputs/report.html.j2 <<'EOF'
+      <html><body>
+      <h1>Informe de {{ project }}</h1>
+      <p>Total: {{ builds|length }} builds, {{ passed }} correctos, {{ failed }} fallidos.</p>
+      <table>
+      {% for b in builds %}<tr class="{{ b.status }}"><td>#{{ b.id }}</td><td>{{ b.status|upper }}</td><td>{{ b.seconds }}s</td></tr>
+      {% endfor %}</table>
+      <p>Tiempo medio: {{ "%.1f"|format(avg) }}s</p>
+      </body></html>
+      EOF
+    outputs: [inputs]
+
+  - id: render
+    command: |
+      mkdir -p report
+      python3 - <<'EOF'
+      import yaml
+      from jinja2 import Environment, FileSystemLoader
+      data = yaml.safe_load(open("inputs/data.yaml"))
+      builds = data["builds"]
+      ctx = dict(data,
+                 passed=sum(b["status"] == "passed" for b in builds),
+                 failed=sum(b["status"] == "failed" for b in builds),
+                 avg=sum(b["seconds"] for b in builds) / len(builds))
+      html = Environment(loader=FileSystemLoader("inputs")).get_template("report.html.j2").render(**ctx)
+      open("report/index.html", "w").write(html)
+      print("informe generado:", len(html), "bytes")
+      EOF
+    deps: [install-deps, write-inputs]
+    uses: ["install-deps:deps", "write-inputs:inputs"]
+    env: {PYTHONPATH: deps, PYTHONDONTWRITEBYTECODE: "1"}
+    outputs: [report]
+
+  - id: verify
+    command: |
+      python3 - <<'EOF'
+      from html.parser import HTMLParser
+      html = open("report/index.html").read()
+      rows = []
+      class P(HTMLParser):
+          def handle_starttag(self, tag, attrs):
+              if tag == "tr":
+                  rows.append(dict(attrs).get("class"))
+      P().feed(html)
+      assert rows == ["passed", "failed", "passed", "passed"], rows
+      assert "3 correctos, 1 fallidos" in html
+      assert "Tiempo medio: 40.5s" in html
+      print("informe valido:", rows)
+      EOF
+    deps: [render]
+    uses: ["render:report"]

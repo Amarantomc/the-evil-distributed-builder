@@ -16,6 +16,20 @@ TERMINAL_STATES = {
     JobState.SUCCEEDED, JobState.FAILED_TASK, JobState.FAILED_INFRA, JobState.CANCELLED,
 }
 
+
+class TaskState(str, Enum):
+    PENDING = "PENDING"            # esperando a sus dependencias
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED_TASK = "FAILED_TASK"
+    FAILED_INFRA = "FAILED_INFRA"
+    SKIPPED = "SKIPPED"            # una dependencia fallo: nunca se ejecuto
+
+
+TASK_TERMINAL_STATES = {
+    TaskState.SUCCEEDED, TaskState.FAILED_TASK, TaskState.FAILED_INFRA, TaskState.SKIPPED,
+}
+
 DEFAULT_TASK_ID = "main"  # id de la tarea de un job v1 (sin `tasks`)
 
 class FailureKind(str, Enum):
@@ -92,6 +106,7 @@ class AttemptRecord:
     exit_code: Optional[int] = None
     node_id: Optional[str] = None
     node_ip: Optional[str] = None
+    task_id: Optional[str] = None
 
 
 @dataclass
@@ -102,6 +117,7 @@ class JobSpec:
     outputs...) describen una unica tarea, que `as_tasks()` expone como "main".
     """
     command: str = ""
+    name: str = ""                           # titulo para mostrar (opcional)
     timeout_s: int = 60
     client_request_id: Optional[str] = None  # para envios idempotentes
     inputs: List[ArtifactRef] = field(default_factory=list)       # ficheros del cliente
@@ -129,10 +145,50 @@ class JobNotFound(KeyError):
 
 
 @dataclass
+class TaskStatus:
+    """Estado de un nodo del DAG."""
+    id: str
+    command: str
+    deps: List[str] = field(default_factory=list)
+    state: TaskState = TaskState.PENDING
+    failure_kind: FailureKind = FailureKind.NONE
+    exit_code: Optional[int] = None
+    node: Optional[str] = None
+    attempts: int = 0
+    attempt_history: List[AttemptRecord] = field(default_factory=list)
+    started_at: Optional[float] = None
+    finished_at: Optional[float] = None
+    duration_s: Optional[float] = None   # lo que tardo el comando en el worker (sin cola)
+    detail: str = ""
+    artifacts: Dict[str, Dict] = field(default_factory=dict)  # path -> {sha256, size}
+
+    def to_dict(self) -> Dict:
+        d = asdict(self)
+        d["state"] = self.state.value
+        d["failure_kind"] = self.failure_kind.value
+        d["attempt_history"] = [dict(asdict(a), cause=a.cause.value) for a in self.attempt_history]
+        return d
+
+    @staticmethod
+    def from_dict(d: Dict) -> "TaskStatus":
+        d = dict(d)
+        d["state"] = TaskState(d["state"])
+        d["failure_kind"] = FailureKind(d["failure_kind"])
+        d["attempt_history"] = [
+            AttemptRecord(**{**a, "cause": FailureKind(a["cause"])})
+            for a in d.get("attempt_history", [])
+        ]
+        return TaskStatus(**d)
+
+
+@dataclass
 class JobStatus:
+    """Estado de un job. Los campos planos (task_id, exit_code, node...) reflejan la
+    unica tarea de un job v1; en un DAG el detalle esta en `tasks`."""
     job_id: str
     state: JobState
     command: str
+    name: str = ""
     task_id: str = DEFAULT_TASK_ID
     failure_kind: FailureKind = FailureKind.NONE
     retrying: bool = False
@@ -143,13 +199,27 @@ class JobStatus:
     finished_at: Optional[float] = None
     detail: str = ""
     artifacts: Dict[str, Dict] = field(default_factory=dict)  # path -> {sha256, size}
+    tasks: List[TaskStatus] = field(default_factory=list)
+
     def to_dict(self) -> Dict:
         d = asdict(self)
         d["state"] = self.state.value
         d["failure_kind"] = self.failure_kind.value
         d["attempts"] = [dict(asdict(a), cause=a.cause.value) for a in self.attempts]
+        d["tasks"] = [t.to_dict() for t in self.tasks]
         return d
-    
+
+    @staticmethod
+    def from_dict(d: Dict) -> "JobStatus":
+        d = dict(d)
+        d["state"] = JobState(d["state"])
+        d["failure_kind"] = FailureKind(d["failure_kind"])
+        d["attempts"] = [
+            AttemptRecord(**{**a, "cause": FailureKind(a["cause"])})
+            for a in d.get("attempts", []) if isinstance(a, dict)
+        ]
+        d["tasks"] = [TaskStatus.from_dict(t) for t in d.get("tasks", [])]
+        return JobStatus(**d)
 
 
 class JobNotFound(KeyError):

@@ -1,11 +1,12 @@
 import unittest
 import tempfile
 import os
+import time
 
-from api.job_status import FailureKind, JobSpec, JobState, RetryPolicy, TaskSpec
+from api.job_status import FailureKind, JobSpec, JobState, JobStatus, RetryPolicy, TaskSpec
 from domain.i_runtime import AttemptResult, Runtime
 from domain.job_manager import JobManager
-from domain.spec_error import InvalidJobSpec, UnsupportedJobSpec
+from domain.spec_error import InvalidJobSpec
 from worker_exec.sandbox import run_command
 
 
@@ -19,6 +20,101 @@ class FakeRuntime(Runtime):
 
     def poll(self, handle):
         return None
+
+
+class ScriptedRuntime(Runtime):
+    """Cada tarea termina cuando el test lo decide: `finish("a", "OK")`."""
+    def __init__(self):
+        self.submitted = {}      # task id -> TaskSpec lanzado
+        self.results = {}
+
+    def submit_attempt(self, attempt_id, task):
+        self.submitted[task.id] = task
+        return task.id
+
+    def poll(self, handle):
+        return self.results.get(handle)
+
+    def finish(self, task_id, status="OK", output="", artifacts=None, duration_s=0.0):
+        self.results[task_id] = AttemptResult(status=status, output=output, node="n1",
+                                              artifacts=artifacts or {}, duration_s=duration_s)
+
+
+def _t(id, *deps, **kw):
+    return TaskSpec(id=id, command="x", deps=list(deps), **kw)
+
+
+class DagSchedulerTests(unittest.TestCase):
+    def setUp(self):
+        self.rt = ScriptedRuntime()
+        self.jm = JobManager(self.rt)
+
+    def states(self, job):
+        return {t.id: t.state.value for t in self.jm.get(job).tasks}
+
+    def test_only_ready_tasks_start_and_dependants_wait(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a"), _t("b", "a"), _t("c")]))
+        self.assertEqual(set(self.rt.submitted), {"a", "c"})
+        self.assertEqual(self.states(job)["b"], "PENDING")
+        self.rt.finish("a")
+        self.assertEqual(self.states(job)["b"], "RUNNING")
+        self.assertIn("b", self.rt.submitted)
+
+    def test_diamond_joins_only_after_both_branches(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a"), _t("b", "a"), _t("c", "a"), _t("d", "b", "c")]))
+        self.rt.finish("a"); self.rt.finish("b")
+        self.jm.get(job)
+        self.assertNotIn("d", self.rt.submitted)
+        self.rt.finish("c")
+        self.jm.get(job)
+        self.assertIn("d", self.rt.submitted)
+
+    def test_failure_skips_dependants_but_not_independent_tasks(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a"), _t("b", "a"), _t("c", "b"), _t("lint")]))
+        self.rt.finish("a", "TASK_FAILED"); self.rt.finish("lint")
+        self.assertEqual(self.states(job),
+                         {"a": "FAILED_TASK", "b": "SKIPPED", "c": "SKIPPED", "lint": "SUCCEEDED"})
+        self.assertEqual(self.jm.get(job).state, JobState.FAILED_TASK)
+        self.assertNotIn("b", self.rt.submitted)
+
+    def test_infra_failure_dominates_job_state(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a"), _t("b")]))
+        self.rt.finish("a", "TASK_FAILED"); self.rt.finish("b", "INFRA_FAILED")
+        self.assertEqual(self.jm.get(job).state, JobState.FAILED_INFRA)
+
+    def test_all_ok_succeeds(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a"), _t("b", "a")]))
+        self.rt.finish("a"); self.rt.finish("b")
+        st = self.jm.get(job)
+        self.assertEqual(st.state, JobState.SUCCEEDED)
+        self.assertIsNotNone(st.finished_at)
+
+    def test_uses_resolves_dependency_artifact_into_inputs(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a", outputs=["dist"]),
+                                            _t("b", "a", uses=["a:dist"])]))
+        self.rt.finish("a", artifacts={"dist": {"sha256": "ab" * 32, "size": 7}})
+        self.jm.get(job)
+        (ref,) = self.rt.submitted["b"].inputs
+        self.assertEqual((ref.path, ref.sha256, ref.size), ("dist", "ab" * 32, 7))
+        self.assertEqual(self.jm.artifact_ref(job, "a", "dist")["size"], 7)
+
+    def test_task_duration_is_the_workers_not_the_polling_time(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a"), _t("b")]))
+        self.rt.finish("a", duration_s=1.5)
+        self.rt.finish("b", "INFRA_FAILED")      # sin medida: no se inventa
+        by_id = {t.id: t.duration_s for t in self.jm.get(job).tasks}
+        self.assertEqual(by_id, {"a": 1.5, "b": None})
+
+    def test_job_logs_are_append_only_in_finish_order(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a"), _t("b")]))
+        self.rt.finish("b", output="from b")
+        first = self.jm.logs(job)
+        self.assertEqual(first.lines, ["[b] from b"])
+        self.rt.finish("a", output="from a")
+        rest = self.jm.logs(job, first.next_offset)
+        self.assertEqual(rest.lines, ["[a] from a"])
+        self.assertTrue(rest.finished)
+        self.assertEqual(self.jm.logs(job, task_id="a").lines, ["from a"])
 
 
 class JobManagerTests(unittest.TestCase):
@@ -41,11 +137,6 @@ class JobManagerTests(unittest.TestCase):
                                           TaskSpec(id="b", command="x", deps=["a"])]))
         self.assertEqual(self.rt.submitted, [])
 
-    def test_multi_task_valid_spec_is_explicitly_unsupported(self):
-        with self.assertRaises(UnsupportedJobSpec):
-            self.jm.submit(JobSpec(tasks=[TaskSpec(id="a", command="x"),
-                                          TaskSpec(id="b", command="x", deps=["a"])]))
-
     def test_worker_failure_retries_and_records_both_attempts(self):
         class ScriptedRuntime(FakeRuntime):
             def __init__(self):
@@ -59,17 +150,20 @@ class JobManagerTests(unittest.TestCase):
         rt = ScriptedRuntime()
         jm = JobManager(rt)
         job = jm.submit(JobSpec(tasks=[TaskSpec(id="build", command="make",
-            retry=RetryPolicy(on=[FailureKind.WORKER], max=1, backoff_s=0))]))
+            retry=RetryPolicy(on=[FailureKind.WORKER], max=1, backoff_s=0.03))]))
         status = jm.get(job)
         self.assertEqual(status.state, JobState.FAILED_INFRA)
         self.assertTrue(status.retrying)
-        status = jm.get(job)  # el backoff ya vencio; el scheduler envia el intento 2
-        self.assertEqual(status.state, JobState.RUNNING)
-        self.assertFalse(status.retrying)
+        self.assertEqual(len(status.tasks[0].attempt_history), 1)
+        time.sleep(0.04)  # backoff concluido: el scheduler envía y recoge el segundo intento
         status = jm.get(job)
         self.assertEqual(status.state, JobState.SUCCEEDED)
         self.assertEqual([a.node for a in status.attempts], ["worker-1", "worker-2"])
         self.assertEqual([a.cause for a in status.attempts], [FailureKind.WORKER, FailureKind.NONE])
+        self.assertEqual(len(status.tasks[0].attempt_history), 2)
+        restored = JobStatus.from_dict(status.to_dict())
+        self.assertEqual([a.cause for a in restored.attempts], [FailureKind.WORKER, FailureKind.NONE])
+        self.assertEqual(len(restored.tasks[0].attempt_history), 2)
 
     def test_task_failure_is_not_retried_by_default(self):
         class FailedRuntime(FakeRuntime):
@@ -84,6 +178,32 @@ class JobManagerTests(unittest.TestCase):
         self.assertEqual(len(status.attempts), 1)
         self.assertEqual(status.attempts[0].cause, FailureKind.TASK)
 
+    def test_dag_task_retries_before_starting_its_dependants(self):
+        class RetryingRuntime(FakeRuntime):
+            def __init__(self):
+                super().__init__()
+                self.results = [AttemptResult("WORKER_FAILED", node="ray-worker-1"),
+                                AttemptResult("OK", node="ray-worker-2")]
+
+            def poll(self, handle):
+                return self.results.pop(0) if self.results else None
+
+        rt = RetryingRuntime()
+        jm = JobManager(rt)
+        job = jm.submit(JobSpec(tasks=[
+            TaskSpec(id="build", command="make",
+                     retry=RetryPolicy(on=[FailureKind.WORKER], max=1, backoff_s=0.03)),
+            TaskSpec(id="test", command="test", deps=["build"]),
+        ]))
+        status = jm.get(job)
+        self.assertTrue(status.retrying)
+        self.assertEqual(status.state, JobState.FAILED_INFRA)
+        self.assertEqual([t.id for t in status.tasks if t.state.value == "RUNNING"], ["build"])
+        time.sleep(0.04)
+        status = jm.get(job)
+        self.assertEqual(status.state, JobState.RUNNING)
+        self.assertEqual(len(status.tasks[0].attempt_history), 2)
+        self.assertIn("test", [task.id for task in rt.submitted])
 
 class SandboxEnvTests(unittest.TestCase):
     def test_env_reaches_the_command(self):
