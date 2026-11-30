@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from api.job_status import JobSpec, JobStatus
 
@@ -24,7 +24,7 @@ class CiService(ABC):
     def get_job(self, job_id: str) -> JobStatus:
         pass
     @abstractmethod
-    def stream_logs(self, job_id: str, from_offset: int = 0) -> LogChunk:
+    def stream_logs(self, job_id: str, from_offset: int = 0, task_id: Optional[str] = None) -> LogChunk:
         pass
     @abstractmethod
     def list_jobs(self) -> List[JobStatus]:
