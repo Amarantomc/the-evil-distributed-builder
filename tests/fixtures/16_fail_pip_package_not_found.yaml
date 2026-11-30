@@ -1,0 +1,21 @@
+# 16 - FALLO al instalar dependencias: el paquete no existe en PyPI.
+# Requiere: python3, pip y red (si no hay red, falla igual, por otro motivo).
+# Esperado: FAILED_TASK. install-deps = FAILED_TASK (pip sale con 1); tests = SKIPPED;
+#           smoke = SUCCEEDED (rama independiente).
+# Sin cache: --retries 0 y --timeout 10 evitan que pip reintente durante minutos.
+# Es un fallo DETERMINISTA del usuario (nombre mal escrito), no de infraestructura.
+name: 16-fail-pip-package-not-found
+tasks:
+  - id: install-deps
+    command: python3 -m pip install --disable-pip-version-check --no-cache-dir --retries 0 --timeout 10 --target deps evil-builder-paquete-que-no-existe-xyz
+    outputs: [deps]
+    timeout_s: 90
+
+  - id: tests
+    command: python3 -c "import evil_builder_paquete"
+    deps: [install-deps]
+    uses: ["install-deps:deps"]
+    env: {PYTHONPATH: deps}
+
+  - id: smoke
+    command: python3 -c "import sys; print('python', sys.version.split()[0], 'funciona')"

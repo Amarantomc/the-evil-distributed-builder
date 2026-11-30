@@ -1,0 +1,112 @@
+# 09 - CI clasico en diamante: lint y dos suites en paralelo -> empaquetar -> smoke test.
+# Requiere: python3, pip y red (PyPI).
+# Esperado: SUCCEEDED. Grafo:
+#   install-deps --+--> unit-tests ---+
+#   write-project -+--> integration --+--> package --> smoke
+#                  +--> lint ---------+
+# Sin cache: pytest se instala una sola vez; el .pyz final viaja como artefacto.
+# Nota: los artefactos fijan mtime=0; por eso `package` hace `touch` antes de zipapp (zip no admite < 1980).
+name: 09-python-diamond-build-package
+tasks:
+  - id: install-deps
+    command: python3 -m pip install -q --disable-pip-version-check --no-compile --no-cache-dir --target deps pytest
+    outputs: [deps]
+    timeout_s: 180
+
+  - id: write-project
+    command: |
+      mkdir -p appsrc tests
+      cat > appsrc/greeter.py <<'EOF'
+      def greet(name, shout=False):
+          if not name.strip():
+              raise ValueError("name must not be empty")
+          msg = f"Hola, {name.strip()}!"
+          return msg.upper() if shout else msg
+      EOF
+      cat > appsrc/__main__.py <<'EOF'
+      import argparse
+      from greeter import greet
+
+      p = argparse.ArgumentParser(prog="hello")
+      p.add_argument("--name", default="mundo")
+      p.add_argument("--shout", action="store_true")
+      p.add_argument("--version", action="version", version="hello 1.0")
+      a = p.parse_args()
+      print(greet(a.name, a.shout))
+      EOF
+      cat > tests/test_unit.py <<'EOF'
+      import pytest
+      from greeter import greet
+
+
+      def test_greet():
+          assert greet("Ana") == "Hola, Ana!"
+
+
+      def test_shout():
+          assert greet("Ana", shout=True) == "HOLA, ANA!"
+
+
+      def test_empty_name():
+          with pytest.raises(ValueError):
+              greet("   ")
+      EOF
+      cat > tests/test_cli.py <<'EOF'
+      import subprocess
+      import sys
+
+
+      def run(*args):
+          return subprocess.run([sys.executable, "appsrc", *args], capture_output=True, text=True)
+
+
+      def test_cli_default():
+          r = run()
+          assert r.returncode == 0 and r.stdout.strip() == "Hola, mundo!"
+
+
+      def test_cli_args():
+          assert run("--name", "Luis", "--shout").stdout.strip() == "HOLA, LUIS!"
+
+
+      def test_cli_version():
+          assert run("--version").stdout.strip() == "hello 1.0"
+      EOF
+    outputs: [appsrc, tests]
+
+  - id: lint
+    command: python3 -m py_compile appsrc/greeter.py appsrc/__main__.py && echo "compila sin errores"
+    deps: [write-project]
+    uses: ["write-project:appsrc"]
+    env: {PYTHONDONTWRITEBYTECODE: "1"}
+
+  - id: unit-tests
+    command: python3 -m pytest -q -p no:cacheprovider tests/test_unit.py
+    deps: [install-deps, write-project]
+    uses: ["install-deps:deps", "write-project:appsrc", "write-project:tests"]
+    env: {PYTHONPATH: "deps:appsrc", PYTHONDONTWRITEBYTECODE: "1"}
+
+  - id: integration-tests
+    command: python3 -m pytest -q -p no:cacheprovider tests/test_cli.py
+    deps: [install-deps, write-project]
+    uses: ["install-deps:deps", "write-project:appsrc", "write-project:tests"]
+    env: {PYTHONPATH: deps, PYTHONDONTWRITEBYTECODE: "1"}
+
+  - id: package
+    command: |
+      set -e
+      mkdir -p dist
+      # los artefactos llegan con mtime=0 (1970) y un zip no admite fechas < 1980
+      find appsrc -exec touch {} +
+      python3 -m zipapp appsrc -o dist/hello.pyz -p "/usr/bin/env python3"
+      ls -l dist/hello.pyz
+    deps: [lint, unit-tests, integration-tests, write-project]
+    uses: ["write-project:appsrc"]
+    outputs: [dist]
+
+  - id: smoke
+    command: |
+      python3 dist/hello.pyz --name Evil | tee out.txt
+      grep -qx "Hola, Evil!" out.txt
+    deps: [package]
+    uses: ["package:dist"]
