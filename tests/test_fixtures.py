@@ -12,8 +12,8 @@ NUMBERED = sorted(glob.glob(os.path.join(FIXTURES, "[0-9][0-9]_*.yaml")))
 
 
 class FixtureTests(unittest.TestCase):
-    def test_there_are_twenty_numbered_cases(self):
-        self.assertEqual(len(NUMBERED), 20)
+    def test_there_are_twenty_one_numbered_cases(self):
+        self.assertEqual(len(NUMBERED), 21)
 
     def test_every_numbered_fixture_is_a_valid_pipeline(self):
         for path in NUMBERED:

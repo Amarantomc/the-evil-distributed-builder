@@ -59,7 +59,7 @@ export default function LogSection({ jobId, task, open, onToggle, selected, now 
   const hidden = Math.max(0, lines.length - MAX_RENDER);
   const shown = hidden ? lines.slice(-MAX_RENDER) : lines;
   let body;
-  if (!lines.length) body = <p className="log-empty">{task.state === "RUNNING" ? "Running... output appears when the task finishes." : "No output."}</p>;
+  if (!lines.length) body = <p className="log-empty">{task.state === "RUNNING" ? "Running... waiting for output." : "No output."}</p>;
   else body = (
     <ol className="log-lines" style={{ "--start": hidden + 1 }}>
       {shown.map((l, i) => <li key={hidden + i}><span>{l || " "}</span></li>)}
