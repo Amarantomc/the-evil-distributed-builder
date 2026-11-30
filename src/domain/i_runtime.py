@@ -41,3 +41,8 @@ class Runtime(ABC):
 
     def drop_log(self, handle: str) -> None:
         """El intento termino y su log final ya esta guardado: liberar el en vivo."""
+
+    def blobs_available(self, hashes: List[str]) -> bool:
+        """Todos esos blobs siguen en el almacen. Una entrada de cache cuyos artefactos se
+        perdieron no sirve; los runtimes sin almacen no pueden saberlo y asumen que si."""
+        return True
