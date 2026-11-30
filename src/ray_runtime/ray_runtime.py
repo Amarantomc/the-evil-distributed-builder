@@ -1,36 +1,61 @@
-
+import os
 from typing import Dict, Optional
+
+import ray
+
 from api.job_status import TaskSpec
 from domain.i_runtime import AttemptResult, Runtime
-import ray
-from ray_runtime.executor import run_attempt
+from ray_runtime.artifact_store import RayBlobStore
 from ray_runtime.error_mapping import map_exception
+from ray_runtime.executor import run_attempt
 
-class RayRuntime (Runtime):
+
+class RayRuntime(Runtime):
     def __init__(self):
-        self._refs: Dict[str, "ray.ObjectRef"] = {}
+        self._refs: Dict[str, Optional["ray.ObjectRef"]] = {}
         self._node_metadata: Dict[str, dict] = {}
+        self._completed: Dict[str, AttemptResult] = {}
 
-    def submit_attempt(self, attempt_id: str, task: TaskSpec) -> str:
-        # JobManager owns retries so every physical execution is recorded once.
+    def submit_attempt(self, attempt_id: str, task: TaskSpec,
+                       result_key: Optional[str] = None, attempt_no: int = 1) -> str:
+        # Check the result ledger before scheduling any new command execution.
+        result_key = result_key or attempt_id
+        store = RayBlobStore()
+        prepared = store.prepare_attempt(result_key, attempt_id, attempt_no)
+        if "committed" in prepared:
+            self._set_completed(attempt_id, _replayed_result(prepared["committed"]))
+            return attempt_id
+        if prepared.get("stale"):
+            self._set_completed(attempt_id, AttemptResult(
+                status="STALE_ATTEMPT", detail="attempt epoch has been superseded"))
+            return attempt_id
+
         opts = {"num_cpus": task.resources.cpus, "max_retries": 0}
         if task.resources.memory_mb:
-            opts["memory"] = task.resources.memory_mb * 1024 * 1024   # Ray usa bytes
-        hashes = [a.sha256 for a in task.inputs]
+            opts["memory"] = task.resources.memory_mb * 1024 * 1024
+        hashes = [artifact.sha256 for artifact in task.inputs]
         try:
             self._node_metadata[attempt_id] = {
                 str(node.get("NodeID")): node for node in ray.nodes()
                 if node.get("NodeID")
             }
-        except Exception:  # noqa: BLE001 - scheduling must continue if metadata is unavailable
+        except Exception:  # noqa: BLE001 - metadata lookup must not block submission
             self._node_metadata[attempt_id] = {}
         ref = run_attempt.options(**opts).remote(
             task.command, task.timeout_s, attempt_id, hashes, list(task.outputs),
-            dict(task.env))
+            dict(task.env), result_key, attempt_no,
+            os.environ.get("CI_FAULT_DROP_ACK") == "1")
         self._refs[attempt_id] = ref
         return attempt_id
 
+    def _set_completed(self, attempt_id: str, result: AttemptResult) -> None:
+        self._refs[attempt_id] = None
+        self._node_metadata[attempt_id] = {}
+        self._completed[attempt_id] = result
+
     def poll(self, handle: str) -> Optional[AttemptResult]:
+        if handle in self._completed:
+            return self._completed[handle]
         ref = self._refs[handle]
         ready, _ = ray.wait([ref], timeout=0)
         if not ready:
@@ -39,3 +64,10 @@ class RayRuntime (Runtime):
             return AttemptResult(**ray.get(ref))
         except Exception as exc:  # noqa: BLE001
             return map_exception(exc, self._node_metadata.get(handle))
+
+
+def _replayed_result(committed: dict) -> AttemptResult:
+    result = dict(committed["result"])
+    result["replayed"] = True
+    result["replayed_from"] = committed["attempt_id"]
+    return AttemptResult(**result)
