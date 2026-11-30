@@ -1,7 +1,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from api.job_status import TaskSpec
 
@@ -18,6 +18,12 @@ class AttemptResult:
     artifacts: Dict[str, dict] = field(default_factory=dict)  # path -> {sha256, size}
 
 
+@dataclass
+class LogPart:
+    lines: List[str]
+    next_offset: int
+
+
 class Runtime(ABC):
     
     @abstractmethod
@@ -26,3 +32,10 @@ class Runtime(ABC):
 
     def poll(self, handle: str) -> Optional[AttemptResult]:
         pass
+
+    def read_log(self, handle: str, from_offset: int = 0) -> Optional[LogPart]:
+        """Lineas que el intento lleva escritas (en vivo). None si el runtime no lo ofrece."""
+        return None
+
+    def drop_log(self, handle: str) -> None:
+        """El intento termino y su log final ya esta guardado: liberar el en vivo."""
