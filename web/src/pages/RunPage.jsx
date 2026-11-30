@@ -36,7 +36,7 @@ export default function RunPage() {
   const toggle = (tid) => setCollapsed((c) => { const n = new Set(c); n.has(tid) ? n.delete(tid) : n.add(tid); return n; });
   const allOpen = collapsed.size === 0;
   const dur = fmtDuration(elapsed(job.submitted_at, job.finished_at, now));
-  const ok = job.tasks.filter((t) => t.state === "SUCCEEDED").length;
+  const ok = job.tasks.filter((t) => t.state === "SUCCEEDED" || t.state === "CACHED").length;
 
   return (
     <section className="page">
