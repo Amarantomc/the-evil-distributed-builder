@@ -13,6 +13,7 @@ export const statusOf = (s) => STATUS[s] ?? { label: s, kind: "pending" };
 
 export const FAILURE_KIND_TEXT = {
   TASK: "The command exited with an error.",
+  WORKER: "The worker hosting this attempt failed.",
   TIMEOUT: "The task exceeded its timeout.",
   INFRA: "The worker or network failed - not caused by your code.",
   NETWORK: "A network failure interrupted the task.",

@@ -26,13 +26,13 @@ docker run -d --name ray-head --network ci-net --shm-size=1g -p 8265:8265 -e NOD
 
 ```bash
 
-docker run -d --name ray-worker-1 --network ci-net --shm-size=1g --cpus=2 --memory=2g -e NODE_NAME=ray-worker-1 evil-builder:latest ray start --address=ray-head:6379 --num-cpus=2 --block   
+docker run -d --name ray-worker-1 --hostname=ray-worker-1 --network ci-net --shm-size=1g --cpus=2 --memory=2g -e NODE_NAME=ray-worker-1 evil-builder:latest ray start --address=ray-head:6379 --num-cpus=2 --block
 ```
 
 * **Levantar el Gateway**
 
 ```bash
-docker run -d --name ci-gateway --network ci-net --shm-size=1g -e NODE_NAME=ci-gateway -e RAY_ADDRESS=auto evil-builder:latest sh -c "ray start --address=ray-head:6379 --num-cpus=0 && tail -f /dev/null"      
+docker run -d --name ci-gateway --network ci-net --shm-size=1g -e NODE_NAME=ci-gateway -e RAY_ADDRESS=auto evil-builder:latest sh -c "ray start --address=ray-head:6379 --num-cpus=0 && tail -f /dev/null"
 ```
 
 * **Levantar la API REST + la web** (en el mismo contenedor gateway, o uno aparte)
@@ -55,3 +55,22 @@ Abrir http://localhost:8000. **La API no tiene autenticacion y ejecuta comandos 
 cd web && npm install
 npm run dev          # http://localhost:5173, reenvia /api a localhost:8000 (CI_API=... para cambiarlo)
 ```
+#### Validar un pipeline (DAG de tareas)
+
+```bash
+docker exec -it ci-gateway python -m gateway.cli validate -f /workspace/pipeline.yaml
+docker exec -it ci-gateway python -m gateway.cli submit -f /workspace/pipeline.yaml
+```
+
+Formato de ejemplo en `tests/fixtures/pipeline.yaml`. Tests: `PYTHONPATH=src python -m unittest discover -s tests -t .`
+
+La política opcional `retry` se configura por tarea, por ejemplo:
+
+```yaml
+retry: {on: [WORKER, NETWORK], max: 3, backoff_s: 2}
+```
+
+`max` cuenta reintentos adicionales al intento inicial. Por defecto se reintentan
+fallos `WORKER` y `NETWORK` hasta tres veces, con dos segundos de espera; `TASK`
+y `TIMEOUT` no se reintentan. El estado expone `attempts[]` con número, nodo,
+causa, duración, detalle y código de salida.

@@ -13,6 +13,8 @@ class AttemptResult:
     exit_code: Optional[int] = None
     output: str = ""
     node: Optional[str] = None
+    node_id: Optional[str] = None
+    node_ip: Optional[str] = None
     duration_s: float = 0.0
     detail: str = ""
     artifacts: Dict[str, dict] = field(default_factory=dict)  # path -> {sha256, size}

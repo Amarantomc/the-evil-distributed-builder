@@ -35,6 +35,7 @@ DEFAULT_TASK_ID = "main"  # id de la tarea de un job v1 (sin `tasks`)
 class FailureKind(str, Enum):
     NONE = "NONE"
     TASK = "TASK"
+    WORKER = "WORKER"
     INFRA = "INFRA"
     NETWORK = "NETWORK"   
     TIMEOUT = "TIMEOUT"
@@ -70,13 +71,42 @@ class TaskSpec:
     env: Dict[str, str] = field(default_factory=dict)
     timeout_s: int = 60
     resources: Resources = field(default_factory=Resources)
+    retry: "RetryPolicy" = field(default_factory=lambda: RetryPolicy())
 
     @staticmethod
     def from_dict(d: Dict) -> "TaskSpec":
         d = dict(d)
         d["inputs"] = [ArtifactRef(**x) for x in d.get("inputs", [])]
         d["resources"] = Resources.from_dict(d.get("resources", {}))
+        d["retry"] = RetryPolicy.from_dict(d.get("retry", {}))
         return TaskSpec(**d)
+
+
+@dataclass
+class RetryPolicy:
+    """max is the number of retries after the initial attempt."""
+    on: List[FailureKind] = field(default_factory=lambda: [FailureKind.WORKER, FailureKind.NETWORK])
+    max: int = 3
+    backoff_s: float = 2.0
+
+    @staticmethod
+    def from_dict(d: Dict) -> "RetryPolicy":
+        d = dict(d)
+        d["on"] = [FailureKind(x) for x in d.get("on", [FailureKind.WORKER, FailureKind.NETWORK])]
+        return RetryPolicy(**d)
+
+
+@dataclass
+class AttemptRecord:
+    attempt: int
+    node: Optional[str]
+    cause: FailureKind
+    duration_s: float = 0.0
+    detail: str = ""
+    exit_code: Optional[int] = None
+    node_id: Optional[str] = None
+    node_ip: Optional[str] = None
+    task_id: Optional[str] = None
 
 
 @dataclass
@@ -125,6 +155,7 @@ class TaskStatus:
     exit_code: Optional[int] = None
     node: Optional[str] = None
     attempts: int = 0
+    attempt_history: List[AttemptRecord] = field(default_factory=list)
     started_at: Optional[float] = None
     finished_at: Optional[float] = None
     duration_s: Optional[float] = None   # lo que tardo el comando en el worker (sin cola)
@@ -135,6 +166,7 @@ class TaskStatus:
         d = asdict(self)
         d["state"] = self.state.value
         d["failure_kind"] = self.failure_kind.value
+        d["attempt_history"] = [dict(asdict(a), cause=a.cause.value) for a in self.attempt_history]
         return d
 
     @staticmethod
@@ -142,6 +174,10 @@ class TaskStatus:
         d = dict(d)
         d["state"] = TaskState(d["state"])
         d["failure_kind"] = FailureKind(d["failure_kind"])
+        d["attempt_history"] = [
+            AttemptRecord(**{**a, "cause": FailureKind(a["cause"])})
+            for a in d.get("attempt_history", [])
+        ]
         return TaskStatus(**d)
 
 
@@ -155,9 +191,10 @@ class JobStatus:
     name: str = ""
     task_id: str = DEFAULT_TASK_ID
     failure_kind: FailureKind = FailureKind.NONE
+    retrying: bool = False
     exit_code: Optional[int] = None
     node: Optional[str] = None
-    attempts: int = 1
+    attempts: List[AttemptRecord] = field(default_factory=list)
     submitted_at: float = 0.0
     finished_at: Optional[float] = None
     detail: str = ""
@@ -168,6 +205,7 @@ class JobStatus:
         d = asdict(self)
         d["state"] = self.state.value
         d["failure_kind"] = self.failure_kind.value
+        d["attempts"] = [dict(asdict(a), cause=a.cause.value) for a in self.attempts]
         d["tasks"] = [t.to_dict() for t in self.tasks]
         return d
 
@@ -176,6 +214,10 @@ class JobStatus:
         d = dict(d)
         d["state"] = JobState(d["state"])
         d["failure_kind"] = FailureKind(d["failure_kind"])
+        d["attempts"] = [
+            AttemptRecord(**{**a, "cause": FailureKind(a["cause"])})
+            for a in d.get("attempts", []) if isinstance(a, dict)
+        ]
         d["tasks"] = [TaskStatus.from_dict(t) for t in d.get("tasks", [])]
         return JobStatus(**d)
 
