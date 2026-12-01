@@ -1,5 +1,27 @@
 # Pruebas de reintentos en Docker
 
+## DAG y transferencia de artefactos entre workers
+
+Con `ray-worker-1` y `ray-worker-2` activos, ejecuta desde PowerShell en la
+raíz del repositorio:
+
+```powershell
+docker run -d --name ray-worker-2 --hostname=ray-worker-2 --network ci-net --shm-size=1g --cpus=2 --memory=2g `
+  -e NODE_NAME=ray-worker-2 evil-builder:latest ray start --address=ray-head:6379 --num-cpus=2 --block
+
+./tests/docker/test-dag-artifact-transfer.ps1
+```
+
+El script confirma que Ray alcanza ambos workers y envía el pipeline con
+`--pin build=ray-worker-1` y `--pin test=ray-worker-2`. Verifica que las tareas
+terminen correctamente en esos nodos y que `test` pudo leer el artefacto
+`out/builder.txt` transferido por `uses`. Después descarga ese mismo artefacto con
+`artifacts get`, lo copia al host y compara el contenido con el nodo registrado
+para `build`.
+
+Al modificar el código, reconstruye la imagen y recrea el gateway y los workers
+para que ejecuten la misma versión.
+
 Estas pruebas necesitan el cluster de Ray del README raíz, con `ray-head`,
 `ci-gateway` y `ray-worker-1` levantados. El head debe tener cero CPUs y el
 worker inicial debe tener dos CPUs y `--hostname=ray-worker-1`. La prueba automatizada añade `ray-worker-2`

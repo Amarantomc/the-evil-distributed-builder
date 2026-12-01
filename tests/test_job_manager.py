@@ -131,6 +131,12 @@ class JobManagerTests(unittest.TestCase):
         job = self.jm.submit(JobSpec(tasks=[TaskSpec(id="build", command="make")]))
         self.assertEqual(self.jm.get(job).task_id, "build")
 
+    def test_task_pin_is_preserved_when_submitted_to_runtime(self):
+        job = self.jm.submit(JobSpec(tasks=[TaskSpec(
+            id="build", command="make", pin="ray-worker-2")] ))
+        self.assertEqual(self.jm.get(job).state, JobState.RUNNING)
+        self.assertEqual(self.rt.submitted[0].pin, "ray-worker-2")
+
     def test_invalid_spec_rejected_before_reaching_runtime(self):
         with self.assertRaises(InvalidJobSpec):
             self.jm.submit(JobSpec(tasks=[TaskSpec(id="a", command="x", deps=["b"]),

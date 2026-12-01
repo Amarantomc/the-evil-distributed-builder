@@ -2,6 +2,7 @@ import os
 from typing import Dict, Optional
 
 import ray
+from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from api.job_status import TaskSpec
 from domain.i_runtime import AttemptResult, Runtime
@@ -31,6 +32,15 @@ class RayRuntime(Runtime):
             return attempt_id
 
         opts = {"num_cpus": task.resources.cpus, "max_retries": 0}
+        if task.pin:
+            try:
+                pinned_node_id = _resolve_node_id(task.pin)
+            except ValueError as exc:
+                self._set_completed(attempt_id, AttemptResult(
+                    status="INFRA_FAILED", detail=str(exc)))
+                return attempt_id
+            opts["scheduling_strategy"] = NodeAffinitySchedulingStrategy(
+                node_id=pinned_node_id, soft=False)
         if task.resources.memory_mb:
             opts["memory"] = task.resources.memory_mb * 1024 * 1024
         hashes = [artifact.sha256 for artifact in task.inputs]
@@ -71,3 +81,26 @@ def _replayed_result(committed: dict) -> AttemptResult:
     result["replayed"] = True
     result["replayed_from"] = committed["attempt_id"]
     return AttemptResult(**result)
+
+
+def _resolve_node_id(pin: str) -> str:
+    """Resolve an operator-facing hostname/address to a live Ray node ID."""
+    nodes = [node for node in ray.nodes() if node.get("Alive")]
+    matches = []
+    for node in nodes:
+        aliases = {
+            node.get("NodeManagerHostname"), node.get("NodeManagerAddress"),
+            node.get("NodeID"),
+        }
+        if pin in aliases:
+            matches.append(node)
+    if len(matches) == 1:
+        return matches[0]["NodeID"]
+    available = sorted({
+        alias for node in nodes
+        for alias in (node.get("NodeManagerHostname"), node.get("NodeManagerAddress"))
+        if alias
+    })
+    if not matches:
+        raise ValueError(f"cannot pin task: Ray node '{pin}' is not alive; available nodes: {available}")
+    raise ValueError(f"cannot pin task: Ray node name '{pin}' is ambiguous")
