@@ -14,7 +14,7 @@ class FakeRuntime(Runtime):
     def __init__(self):
         self.submitted = []
 
-    def submit_attempt(self, attempt_id, task):
+    def submit_attempt(self, attempt_id, task, result_key=None, attempt_no=1):
         self.submitted.append(task)
         return attempt_id
 
@@ -28,7 +28,7 @@ class ScriptedRuntime(Runtime):
         self.submitted = {}      # task id -> TaskSpec lanzado
         self.results = {}
 
-    def submit_attempt(self, attempt_id, task):
+    def submit_attempt(self, attempt_id, task, result_key=None, attempt_no=1):
         self.submitted[task.id] = task
         return task.id
 
@@ -204,6 +204,76 @@ class JobManagerTests(unittest.TestCase):
         self.assertEqual(status.state, JobState.RUNNING)
         self.assertEqual(len(status.tasks[0].attempt_history), 2)
         self.assertIn("test", [task.id for task in rt.submitted])
+
+    def test_lost_ack_replays_committed_result_without_running_command_twice(self):
+        class LedgerRuntime(FakeRuntime):
+            def __init__(self):
+                super().__init__()
+                self.results = {}
+                self.ledger = {}
+                self.blobs = set()
+                self.executions = 0
+
+            def submit_attempt(self, attempt_id, task, result_key=None, attempt_no=1):
+                if result_key in self.ledger:
+                    source_attempt, result = self.ledger[result_key]
+                    self.results[attempt_id] = AttemptResult(
+                        **{**result.__dict__, "replayed": True, "replayed_from": source_attempt})
+                    return attempt_id
+
+                self.executions += 1
+                self.blobs.add("sha256:one-artifact")
+                result = AttemptResult("OK", node="worker-1", artifacts={
+                    "dist.tgz": {"sha256": "sha256:one-artifact", "size": 12}})
+                # The worker committed the result before its response was lost.
+                self.ledger[result_key] = (attempt_id, result)
+                self.results[attempt_id] = AttemptResult(
+                    "NETWORK_FAILED", node="worker-1", detail="ack was dropped")
+                return attempt_id
+
+            def poll(self, handle):
+                return self.results.pop(handle, None)
+
+        rt = LedgerRuntime()
+        jm = JobManager(rt)
+        job = jm.submit(JobSpec(tasks=[TaskSpec(
+            id="build", command="make", outputs=["dist.tgz"],
+            retry=RetryPolicy(on=[FailureKind.NETWORK], max=1, backoff_s=0.02),
+        )]))
+        self.assertTrue(jm.get(job).retrying)
+        time.sleep(0.03)
+
+        status = jm.get(job)
+        self.assertEqual(status.state, JobState.SUCCEEDED)
+        self.assertEqual(rt.executions, 1)
+        self.assertEqual(len(rt.blobs), 1)
+        self.assertEqual([attempt.cause for attempt in status.attempts],
+                         [FailureKind.NETWORK, FailureKind.NONE])
+        self.assertEqual(status.attempts[0].attempt_id, f"{job}-build-a1")
+        self.assertEqual(status.attempts[1].attempt_id, f"{job}-build-a2")
+        self.assertTrue(status.attempts[1].replayed)
+        self.assertEqual(status.attempts[1].replayed_from, f"{job}-build-a1")
+        self.assertEqual(len(status.artifacts), 1)
+
+    def test_late_result_from_superseded_attempt_is_ignored(self):
+        job = self.jm.submit(JobSpec(tasks=[TaskSpec(
+            id="build", command="make",
+            retry=RetryPolicy(on=[FailureKind.NETWORK], max=1, backoff_s=10),
+        )]))
+        rec = self.jm._jobs[job]
+        task = rec.tasks["build"]
+        first = AttemptResult("NETWORK_FAILED", detail="first response")
+        self.assertTrue(self.jm._commit_result(rec, task, 1, first, time.time()))
+        self.assertFalse(self.jm._commit_result(
+            rec, task, 1, AttemptResult("OK", node="late-worker"), time.time()))
+        self.assertEqual(len(task.status.attempt_history), 1)
+
+        task.retry_at = time.time() - 0.01
+        self.jm.get(job)  # sends attempt 2
+        self.assertEqual(task.status.attempts, 2)
+        self.assertFalse(self.jm._commit_result(
+            rec, task, 1, AttemptResult("OK", node="old-worker"), time.time()))
+        self.assertEqual(len(task.status.attempt_history), 1)
 
 class SandboxEnvTests(unittest.TestCase):
     def test_env_reaches_the_command(self):
