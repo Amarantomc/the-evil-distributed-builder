@@ -127,6 +127,17 @@ tasks:
         spec = parse_pipeline({"tasks": [{"id": "a", "command": "true"}]})
         self.assertEqual(spec.tasks[0].timeout_s, 60)
 
+    def test_task_pin_is_parsed_and_validated(self):
+        spec = parse_pipeline({"tasks": [{"id": "build", "command": "make",
+                                           "pin": "ray-worker-2"}]})
+        self.assertEqual(spec.tasks[0].pin, "ray-worker-2")
+        with self.assertRaises(InvalidJobSpec):
+            parse_pipeline({"tasks": [{"id": "build", "command": "make", "pin": " "}]})
+
+    def test_legacy_job_pin_becomes_main_task_pin(self):
+        spec = JobSpec(command="make", pin="ray-worker-1")
+        self.assertEqual(validate_job(spec)[0].pin, "ray-worker-1")
+
     def test_cycle_in_file_is_rejected_with_clear_error(self):
         doc = {"tasks": [{"id": "a", "command": "x", "deps": ["b"]},
                          {"id": "b", "command": "x", "deps": ["a"]}]}

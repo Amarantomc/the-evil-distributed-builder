@@ -15,6 +15,7 @@ Ejemplo:
         deps: [compile]
         uses: ["compile:dist"]         # artefacto de una dependencia
         timeout_s: 300
+        pin: ray-worker-2              # nodo Ray opcional (afinidad estricta)
 
 Python puro: la subida de ficheros locales la inyecta el llamador (`upload`).
 """
@@ -52,7 +53,7 @@ _PipelineLoader.add_implicit_resolver(
 
 _JOB_KEYS = {"name", "client_request_id", "tasks"}
 _TASK_KEYS = {"id", "command", "deps", "inputs", "uses", "outputs", "env",
-              "timeout_s", "resources", "retry"}
+              "timeout_s", "resources", "retry", "pin"}
 _RES_KEYS = {"cpus", "memory"}
 _MEM_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgt]?i?b?)?\s*$", re.IGNORECASE)
 _MEM_MB = {"": 1, "m": 1, "mb": 1, "mib": 1, "g": 1024, "gb": 1024, "gib": 1024,
@@ -221,12 +222,16 @@ def _parse_task(raw: Any, i: int, errors: List[str], pending: list) -> Optional[
             errors.append(f"{where}: invalid retry policy: {e}")
     if len(errors) > n:
         return None
+    pin = raw.get("pin")
+    if pin is not None and (not isinstance(pin, str) or not pin.strip()):
+        errors.append(f"{where}: `pin` must be a non-empty Ray node name")
+        return None
     task = TaskSpec(
         id=raw["id"], command=raw["command"],
         deps=_str_list(raw.get("deps"), "deps", where, errors),
         uses=_str_list(raw.get("uses"), "uses", where, errors),
         outputs=_str_list(raw.get("outputs"), "outputs", where, errors),
-        env=env, inputs=inputs, resources=resources, **kwargs)
+        env=env, inputs=inputs, resources=resources, pin=pin, **kwargs)
     task.retry = retry
     pending.extend((task, s, d) for s, d in local)
     return task

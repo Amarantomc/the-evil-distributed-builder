@@ -44,7 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=int, default=None, help="por defecto 60")
     s.add_argument("--request-id", default=None)
     s.add_argument("--wait", action="store_true")
-    s.add_argument("--pin", default=None, help="forzar nodo, p.ej. ray-worker-1")
+    s.add_argument("--pin", action="append", default=[], metavar="TASK=NODE",
+                   help="fijar una tarea DAG a un hostname Ray; repetible, p.ej. build=ray-worker-1")
     s.add_argument("--input", action="append", default=[], metavar="LOCAL:DEST",
                    help="subir fichero/directorio del cliente al workdir de la tarea")
     s.add_argument("--input-from", action="append", default=[], metavar="JOB:PATH",
@@ -90,6 +91,7 @@ def _build_spec(a, gw) -> JobSpec:
             raise SystemExit("-f no se combina con COMMAND, --input, --input-from, --output ni --timeout")
         spec = load_pipeline(a.file, upload=lambda local, dest: _upload(gw, local, dest))
         spec.client_request_id = a.request_id or spec.client_request_id
+        _apply_dag_pins(spec, a.pin)
         return spec
     if not a.command:
         raise SystemExit("submit necesita COMMAND o -f PIPELINE")
@@ -112,8 +114,41 @@ def _build_spec(a, gw) -> JobSpec:
             raise ArtifactNotFound(f"{job}:{path}")
         from_jobs.append(ArtifactRef(path=path, sha256=ref["sha256"], size=ref["size"]))
 
+    pin = _single_task_pin(a.pin)
     return JobSpec(command=a.command, timeout_s=a.timeout or 60, client_request_id=a.request_id,
-                   outputs=a.output, inputs=inputs, input_artifacts=from_jobs)
+                   outputs=a.output, inputs=inputs, input_artifacts=from_jobs, pin=pin)
+
+
+def _apply_dag_pins(spec: JobSpec, assignments) -> None:
+    by_id = {task.id: task for task in spec.tasks}
+    seen = set()
+    for assignment in assignments:
+        task_id, sep, node = assignment.partition("=")
+        if not sep or not task_id or not node:
+            raise InvalidJobSpec([f"--pin expects TASK=NODE, received '{assignment}'"])
+        if task_id not in by_id:
+            raise InvalidJobSpec([f"--pin refers to unknown task '{task_id}'"])
+        if task_id in seen:
+            raise InvalidJobSpec([f"--pin was supplied more than once for task '{task_id}'"])
+        by_id[task_id].pin = node
+        seen.add(task_id)
+
+
+def _single_task_pin(assignments):
+    if not assignments:
+        return None
+    if len(assignments) > 1:
+        raise InvalidJobSpec(["a single-command job accepts only one --pin"])
+    assignment = assignments[0]
+    task_id, sep, node = assignment.partition("=")
+    if sep:
+        if task_id != "main" or not node:
+            raise InvalidJobSpec(["single-task --pin expects main=NODE"])
+        return node
+    # Backward-compatible shorthand for the legacy single-command form.
+    if not assignment:
+        raise InvalidJobSpec(["--pin node name cannot be empty"])
+    return assignment
 
 
 def main(argv=None) -> int:

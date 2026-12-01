@@ -72,6 +72,7 @@ class TaskSpec:
     timeout_s: int = 60
     resources: Resources = field(default_factory=Resources)
     retry: "RetryPolicy" = field(default_factory=lambda: RetryPolicy())
+    pin: Optional[str] = None            # Ray node hostname/address (optional hard affinity)
 
     @staticmethod
     def from_dict(d: Dict) -> "TaskSpec":
@@ -127,13 +128,14 @@ class JobSpec:
     input_artifacts: List[ArtifactRef] = field(default_factory=list)  # artefactos de otras tareas
     outputs: List[str] = field(default_factory=list)              # rutas a publicar
     tasks: List[TaskSpec] = field(default_factory=list)
+    pin: Optional[str] = None                  # afinidad para el job v1 de una sola tarea
 
     def as_tasks(self) -> List[TaskSpec]:
         if self.tasks:
             return list(self.tasks)
         return [TaskSpec(id=DEFAULT_TASK_ID, command=self.command, timeout_s=self.timeout_s,
                          inputs=[*self.inputs, *self.input_artifacts],
-                         outputs=list(self.outputs))]
+                         outputs=list(self.outputs), pin=self.pin)]
 
     @staticmethod
     def from_dict(d: Dict) -> "JobSpec":
