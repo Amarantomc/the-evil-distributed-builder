@@ -1,7 +1,11 @@
 import glob
 import hashlib
 import os
+import socket
+from urllib.parse import urlparse
+
 import ray
+from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from ray_runtime.ray_job_manager import JobManagerActor
 
@@ -40,10 +44,13 @@ def get_manager():
     Con el hash en el nombre, un cambio crea un actor nuevo y se retira el anterior.
     Coste: los jobs en memoria del actor viejo se pierden (igual que al reiniciarlo).
     """
+    head_node_id = _head_node_id()
     name = f"{ACTOR_NAME}-{code_version()}"
     handle = JobManagerActor.options(
         name=name, namespace=NAMESPACE,
-        get_if_exists=True, lifetime="detached").remote()
+        get_if_exists=True, lifetime="detached",
+        scheduling_strategy=NodeAffinitySchedulingStrategy(node_id=head_node_id, soft=False),
+    ).remote()
     _retire_stale(name)
     return handle
 
@@ -56,3 +63,29 @@ def _retire_stale(current: str) -> None:
                 ray.kill(ray.get_actor(n, namespace=NAMESPACE))
             except ValueError:   # ya no existe
                 pass
+
+
+def _head_node_id() -> str:
+    """Resolve the head using Ray's explicit head resource or cluster address."""
+    alive = [node for node in ray.nodes() if node.get("Alive")]
+    for node in alive:
+        resources = node.get("Resources", {})
+        if resources.get("node:__internal_head__"):
+            return node["NodeID"]
+
+    address = os.environ.get("RAY_ADDRESS", "auto")
+    parsed = urlparse(address if "://" in address else "")
+    if parsed.hostname:
+        try:
+            head_ip = socket.gethostbyname(parsed.hostname)
+            for node in alive:
+                if node.get("NodeManagerAddress") == head_ip:
+                    return node["NodeID"]
+        except OSError:
+            pass
+
+    # Fallback for the documented --num-cpus=0 head when only one such node exists.
+    candidates = [n for n in alive if n.get("Resources", {}).get("CPU") == 0]
+    if len(candidates) == 1:
+        return candidates[0]["NodeID"]
+    raise RuntimeError("cannot identify the Ray head node from cluster metadata")

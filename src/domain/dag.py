@@ -9,7 +9,7 @@ import heapq
 import re
 from typing import Dict, List, Optional
 
-from api.job_status import JobSpec, TaskSpec
+from api.job_status import FailureKind, JobSpec, TaskSpec
 from domain.artifact import check_rel
 from domain.artifact_error import ArtifactError
 from domain.spec_error import InvalidJobSpec
@@ -21,7 +21,7 @@ _ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 def validate_job(spec: JobSpec) -> List[TaskSpec]:
     """Valida el spec y devuelve sus tareas en orden topologico."""
     errors: List[str] = []
-    if spec.tasks and (spec.command or spec.inputs or spec.input_artifacts or spec.outputs):
+    if spec.tasks and (spec.command or spec.inputs or spec.input_artifacts or spec.outputs or spec.pin):
         errors.append("use either `tasks` or the single-command fields, not both")
     tasks = spec.as_tasks()
     errors += _validate_tasks(tasks)
@@ -63,6 +63,14 @@ def _validate_task(t: TaskSpec, by_id: Dict[str, TaskSpec]) -> List[str]:
         e.append(f"{where}: resources.cpus must be > 0")
     if t.resources.memory_mb < 0:
         e.append(f"{where}: resources.memory must be >= 0")
+    if t.pin is not None and (not isinstance(t.pin, str) or not t.pin.strip()):
+        e.append(f"{where}: pin must be a non-empty Ray node name")
+    if not isinstance(t.retry.max, int) or isinstance(t.retry.max, bool) or t.retry.max < 0:
+        e.append(f"{where}: retry.max must be a non-negative integer")
+    if not isinstance(t.retry.backoff_s, (int, float)) or isinstance(t.retry.backoff_s, bool) or t.retry.backoff_s < 0:
+        e.append(f"{where}: retry.backoff_s must be a non-negative number")
+    if any(not isinstance(kind, FailureKind) for kind in t.retry.on):
+        e.append(f"{where}: retry.on contains an unknown failure kind")
 
     seen = set()
     for d in t.deps:

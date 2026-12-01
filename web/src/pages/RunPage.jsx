@@ -13,7 +13,9 @@ export default function RunPage() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const [collapsed, setCollapsed] = useState(() => new Set()); // ids que el usuario cerro
-  const { data: job, error } = usePoll((s) => api.getJob(id, s), [id], { every: 1500, stop: (j) => isTerminal(j.state) });
+  const { data: job, error } = usePoll((s) => api.getJob(id, s), [id], {
+    every: 1500, stop: (j) => isTerminal(j.state) && !j.retrying,
+  });
   const now = useNow(job?.state === "RUNNING");
 
   if (error?.status === 404) return <p className="empty">Run <code>{id}</code> not found. <Link to="/">Back to runs</Link></p>;
@@ -42,11 +44,12 @@ export default function RunPage() {
     <section className="page">
       <p className="crumb"><Link to="/">Runs</Link> / <code>#{job.job_id}</code></p>
       <div className="run-head">
-        <StatusIcon state={job.state} size={28} />
+        <StatusIcon state={job.retrying ? "RUNNING" : job.state} size={28} />
         <div>
           <h1>{runTitle(job)}</h1>
           <p className="muted" aria-live="polite">
-            {statusOf(job.state).label} · {ok}/{job.tasks.length} tasks succeeded{dur && ` · ${dur}`}
+            {job.retrying ? "Retrying after infrastructure failure" : statusOf(job.state).label}
+            {` · ${ok}/${job.tasks.length} tasks succeeded`}{dur && ` · ${dur}`}
           </p>
         </div>
       </div>
@@ -107,7 +110,7 @@ function TaskDetail({ job, task, now }) {
         <div className="card-body">
           <pre className="cmd"><span aria-hidden="true">$ </span>{task.command}</pre>
           {failed && (
-            <p className={`banner ${task.failure_kind === "INFRA" || task.failure_kind === "NETWORK" ? "warn" : "error"}`}>
+            <p className={`banner ${["INFRA", "NETWORK", "WORKER"].includes(task.failure_kind) ? "warn" : "error"}`}>
               <strong>{FAILURE_KIND_TEXT[task.failure_kind] ?? "The task failed."}</strong>
               {task.detail && <> {task.detail}</>}
             </p>
@@ -120,6 +123,22 @@ function TaskDetail({ job, task, now }) {
             {task.attempts > 0 && (<><dt>Attempts</dt><dd>{task.attempts}</dd></>)}
             {task.deps.length > 0 && (<><dt>Needs</dt><dd>{task.deps.join(", ")}</dd></>)}
           </dl>
+          {(task.attempt_history?.length ?? 0) > 0 && (
+            <details className="attempt-history">
+              <summary>Attempt history ({task.attempt_history.length})</summary>
+              <ol>
+                {task.attempt_history.map((attempt) => (
+                  <li key={attempt.attempt}>
+                    <strong>#{attempt.attempt}</strong> · {attempt.cause}
+                    {attempt.node && <> · {attempt.node}</>}
+                    {attempt.node_ip && attempt.node_ip !== attempt.node && <> ({attempt.node_ip})</>}
+                    {attempt.duration_s != null && <> · {fmtDuration(attempt.duration_s)}</>}
+                    {attempt.detail && <p className="muted small">{attempt.detail}</p>}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
           {arts.length > 0 && (
             <div>
               <h3>Artifacts</h3>

@@ -3,7 +3,7 @@ import unittest
 
 from api.job_status import JobSpec, Resources, TaskSpec
 from domain.dag import topological_order, validate_job
-from domain.pipeline import load_pipeline, parse_memory, parse_pipeline
+from domain.pipeline import load_pipeline, parse_memory, parse_pipeline, parse_pipeline_text
 from domain.spec_error import InvalidJobSpec
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "pipeline.yaml")
@@ -104,6 +104,15 @@ class TopologicalOrderTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_unquoted_retry_on_key_is_parsed_as_a_string(self):
+        spec = parse_pipeline_text("""
+tasks:
+  - id: build
+    command: echo ok
+    retry: {on: [NETWORK], max: 1, backoff_s: 0.1}
+""")
+        self.assertEqual([kind.value for kind in spec.tasks[0].retry.on], ["NETWORK"])
+
     def test_yaml_with_five_tasks_parses_and_validates(self):
         spec = load_pipeline(FIXTURE)
         self.assertEqual(spec.client_request_id, "demo-pipeline")
@@ -117,6 +126,17 @@ class PipelineTests(unittest.TestCase):
     def test_json_is_accepted(self):
         spec = parse_pipeline({"tasks": [{"id": "a", "command": "true"}]})
         self.assertEqual(spec.tasks[0].timeout_s, 60)
+
+    def test_task_pin_is_parsed_and_validated(self):
+        spec = parse_pipeline({"tasks": [{"id": "build", "command": "make",
+                                           "pin": "ray-worker-2"}]})
+        self.assertEqual(spec.tasks[0].pin, "ray-worker-2")
+        with self.assertRaises(InvalidJobSpec):
+            parse_pipeline({"tasks": [{"id": "build", "command": "make", "pin": " "}]})
+
+    def test_legacy_job_pin_becomes_main_task_pin(self):
+        spec = JobSpec(command="make", pin="ray-worker-1")
+        self.assertEqual(validate_job(spec)[0].pin, "ray-worker-1")
 
     def test_cycle_in_file_is_rejected_with_clear_error(self):
         doc = {"tasks": [{"id": "a", "command": "x", "deps": ["b"]},

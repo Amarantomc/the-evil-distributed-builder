@@ -1,0 +1,17 @@
+name: dag-artifact-transfer
+tasks:
+  - id: build
+    command: |
+      set -eu
+      mkdir -p out
+      printf '%s\n' "${NODE_NAME:-$(hostname)}" > out/builder.txt
+    outputs: [out/builder.txt]
+  - id: test
+    deps: [build]
+    uses: ["build:out/builder.txt"]
+    command: |
+      set -eu
+      test -s out/builder.txt
+      source_node="$(cat out/builder.txt)"
+      current_node="${NODE_NAME:-$(hostname)}"
+      printf 'read artifact built on %s from worker %s\n' "$source_node" "$current_node"

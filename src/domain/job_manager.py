@@ -1,4 +1,3 @@
-
 from dataclasses import dataclass, field, replace
 import os
 import time
@@ -6,9 +5,11 @@ from typing import Dict, List, Optional
 import uuid
 
 from api.ci_service import LogChunk
-from api.job_status import (TASK_OK_STATES, TASK_TERMINAL_STATES, TERMINAL_STATES, ArtifactNotFound, ArtifactRef,
-                            FailureKind, JobNotFound, JobSpec, JobState, JobStatus, TaskSpec,
-                            TaskState, TaskStatus)
+from api.job_status import (
+    AttemptRecord, ArtifactNotFound, ArtifactRef, FailureKind, JobNotFound,
+    JobSpec, JobState, JobStatus, TASK_OK_STATES, TASK_TERMINAL_STATES, TERMINAL_STATES,
+    TaskSpec, TaskState, TaskStatus,
+)
 from domain.dag import validate_job
 from domain.i_runtime import AttemptResult, Runtime
 from domain.log_store import split_lines
@@ -22,14 +23,18 @@ class _TaskRec:
     handle: Optional[str] = None
     output: str = ""
     use_cache: bool = True      # False: `cache: false` de la tarea o `--no-cache` del job
+    retry_at: Optional[float] = None
+    attempt_started_at: float = 0.0
+    committed_attempt_no: int = 0
 
 
 @dataclass
 class _Record:
     spec: JobSpec
     status: JobStatus
-    tasks: Dict[str, _TaskRec]                                  # en orden topologico
-    finish_order: List[str] = field(default_factory=list)       # ids, por orden de fin
+    tasks: Dict[str, _TaskRec]
+    finish_order: List[str] = field(default_factory=list)
+    attempt_history: List[AttemptRecord] = field(default_factory=list)
 
 
 _STATUS_MAP = {
@@ -37,13 +42,14 @@ _STATUS_MAP = {
     "TASK_FAILED": (TaskState.FAILED_TASK, FailureKind.TASK),
     "TIMEOUT": (TaskState.FAILED_TASK, FailureKind.TIMEOUT),
     "INFRA_FAILED": (TaskState.FAILED_INFRA, FailureKind.INFRA),
+    "WORKER_FAILED": (TaskState.FAILED_INFRA, FailureKind.WORKER),
+    "NETWORK_FAILED": (TaskState.FAILED_INFRA, FailureKind.NETWORK),
 }
 _FAILED = {TaskState.FAILED_TASK, TaskState.FAILED_INFRA, TaskState.SKIPPED}
 
 
 class JobManager:
-    """Planifica el DAG de un job. No hay hilo propio: el avance se calcula cuando
-    alguien consulta (submit/get/logs/list), igual que el polling del cliente."""
+    """Avanza el DAG al consultar estado/logs; las tareas listas corren en paralelo."""
 
     def __init__(self, runtime: Runtime):
         self._rt = runtime
@@ -54,32 +60,35 @@ class JobManager:
         self._advancing: set = set()              # id(record) en _advance: evita recursion
 
     def submit(self, spec: JobSpec) -> str:
-        # Idempotencia: mismo client_request_id -> mismo job_id
         if spec.client_request_id and spec.client_request_id in self._by_request:
             return self._by_request[spec.client_request_id]
-        # Se valida SIEMPRE antes de aceptar el job (ids, deps, ciclos, recursos...)
         ordered = validate_job(spec)
         job_id = uuid.uuid4().hex[:8]
-        tasks = {t.id: _TaskRec(t, TaskStatus(id=t.id, command=t.command, deps=list(t.deps)),
-                                use_cache=t.cache and not spec.no_cache)
-                 for t in ordered}
+        tasks = {
+            task.id: _TaskRec(task, TaskStatus(id=task.id, command=task.command,
+                                               deps=list(task.deps)),
+                              use_cache=task.cache and not spec.no_cache)
+            for task in ordered
+        }
         single = len(ordered) == 1
-        status = JobStatus(job_id=job_id, state=JobState.RUNNING,
-                           command=ordered[0].command if single else f"{len(ordered)} tasks",
-                           name=spec.name, task_id=ordered[0].id if single else "",
-                           submitted_at=time.time(), tasks=[t.status for t in tasks.values()])
+        status = JobStatus(
+            job_id=job_id, state=JobState.RUNNING,
+            command=ordered[0].command if single else f"{len(ordered)} tasks",
+            name=spec.name, task_id=ordered[0].id if single else "",
+            submitted_at=time.time(), tasks=[t.status for t in tasks.values()],
+        )
         rec = _Record(spec, status, tasks)
         self._jobs[job_id] = rec
         if spec.client_request_id:
             self._by_request[spec.client_request_id] = job_id
         self._advance(rec)
         return job_id
-    
 
     def _advance(self, rec: _Record) -> None:
         """Lleva el DAG al punto fijo: recoge resultados, salta lo que depende de un
         fallo y lanza lo que ya tiene todas sus dependencias OK."""
-        if rec.status.state in TERMINAL_STATES or id(rec) in self._advancing:
+        if id(rec) in self._advancing or (rec.status.state in TERMINAL_STATES
+                                          and not rec.status.retrying):
             return
         self._advancing.add(id(rec))
         try:
@@ -91,42 +100,50 @@ class JobManager:
         progressed = True
         while progressed:
             progressed = False
-            for t in rec.tasks.values():
-                st = t.status
-                if st.state is TaskState.RUNNING:
-                    res: Optional[AttemptResult] = self._rt.poll(t.handle)
-                    if res is not None:
-                        self._finish(rec, t, res)
+            now = time.time()
+            for task in rec.tasks.values():
+                status = task.status
+                if status.state is TaskState.RUNNING:
+                    if task.retry_at is not None:
+                        if now >= task.retry_at:
+                            task.retry_at = None
+                            self._launch(rec, task)
+                            progressed = True
+                        continue
+                    result = self._rt.poll(task.handle)
+                    if result is not None:
+                        progressed = self._commit_result(
+                            rec, task, task.status.attempts, result, now) or progressed
+                elif status.state is TaskState.PENDING:
+                    deps = [rec.tasks[dep].status.state for dep in task.spec.deps]
+                    if any(state in _FAILED for state in deps):
+                        status.state = TaskState.SKIPPED
+                        status.detail = "skipped: a dependency did not succeed"
+                        status.finished_at = now
+                        rec.finish_order.append(status.id)
                         progressed = True
-                elif st.state is TaskState.PENDING:
-                    dep_states = [rec.tasks[d].status.state for d in t.spec.deps]
-                    if any(s in _FAILED for s in dep_states):
-                        st.state = TaskState.SKIPPED
-                        st.detail = "skipped: a dependency did not succeed"
-                        st.finished_at = time.time()
-                        rec.finish_order.append(st.id)
-                        progressed = True
-                    elif all(s in TASK_OK_STATES for s in dep_states):
-                        progressed = self._launch(rec, t) or progressed
+                    elif all(state in TASK_OK_STATES for state in deps):
+                        progressed = self._launch(rec, task) or progressed
         self._summarize(rec)
 
-    def _launch(self, rec: _Record, t: _TaskRec) -> bool:
+    def _launch(self, rec: _Record, task: _TaskRec) -> bool:
         """Hit de cache, ejecucion o espera. False = la tarea sigue PENDING (espera a que
         termine otra identica que ya esta corriendo, para reutilizar su resultado)."""
         # Las entradas `uses` ("dep:ruta") se resuelven ahora a blobs ya publicados.
         extra: List[ArtifactRef] = []
-        for u in t.spec.uses:
-            src, _, path = u.partition(":")
-            ref = rec.tasks[src].status.artifacts.get(os.path.normpath(path))
-            if ref is None:
-                self._fail(rec, t, f"artifact '{u}' was not published by '{src}'")
+        for use in task.spec.uses:
+            source, _, path = use.partition(":")
+            artifact = rec.tasks[source].status.artifacts.get(os.path.normpath(path))
+            if artifact is None:
+                self._fail(rec, task, f"artifact '{use}' was not published by '{source}'")
                 return True
-            extra.append(ArtifactRef(path=os.path.normpath(path), sha256=ref["sha256"],
-                                     size=ref["size"]))
-        full = replace(t.spec, inputs=[*t.spec.inputs, *extra])
-        if t.use_cache:
-            key = t.status.cache_key = cache_key(
-                full, {d: rec.tasks[d].status for d in t.spec.deps})
+            extra.append(ArtifactRef(path=os.path.normpath(path), sha256=artifact["sha256"],
+                                     size=artifact["size"]))
+        full = replace(task.spec, inputs=[*task.spec.inputs, *extra])
+        # Un reintento ya tiene su clave y es el dueno en `_inflight`: no vuelve a consultar.
+        if task.use_cache and task.status.attempts == 0:
+            key = task.status.cache_key = cache_key(
+                full, {d: rec.tasks[d].status for d in task.spec.deps})
             entry = self._lookup(key)
             owner = self._inflight.get(key)
             if entry is None and owner is not None:
@@ -135,16 +152,20 @@ class JobManager:
                 if entry is None and self._inflight.get(key) is not None:
                     return False
             if entry is not None:
-                self._hit(rec, t, entry)
+                self._hit(rec, task, entry)
                 return True
             rec.status.cache_misses += 1
-            self._inflight[key] = (rec, t)
-        attempt = t.status.attempts + 1
-        attempt_id = f"{rec.status.job_id}-{t.spec.id}-a{attempt}"
-        t.handle = self._rt.submit_attempt(attempt_id, full)
-        t.status.state = TaskState.RUNNING
-        t.status.attempts = attempt
-        t.status.started_at = time.time()
+            self._inflight[key] = (rec, task)
+        attempt_no = task.status.attempts + 1
+        attempt_id = f"{rec.status.job_id}-{task.spec.id}-a{attempt_no}"
+        task.handle = self._rt.submit_attempt(
+            attempt_id, full, f"{rec.status.job_id}:{task.spec.id}", attempt_no)
+        task.status.state = TaskState.RUNNING
+        task.status.attempts = attempt_no
+        task.status.started_at = time.time()
+        task.attempt_started_at = task.status.started_at
+        task.status.finished_at = None
+        rec.status.retrying = any(t.retry_at is not None for t in rec.tasks.values())
         return True
 
     def _lookup(self, key: str) -> Optional[CacheEntry]:
@@ -154,66 +175,119 @@ class JobManager:
             return None
         return entry
 
-    def _hit(self, rec: _Record, t: _TaskRec, entry: CacheEntry) -> None:
-        st, now = t.status, time.time()
-        st.state = TaskState.CACHED
-        st.failure_kind = FailureKind.NONE
-        st.exit_code, st.node = entry.exit_code, entry.node
-        st.detail = f"cached: reused the result of {entry.origin}"
-        st.cached_from = entry.origin
-        st.started_at = st.finished_at = now
-        st.artifacts = dict(entry.artifacts)
-        st.log_sha256, st.log_truncated = entry.log_sha256, entry.log_truncated
-        t.output = entry.output
+    def _hit(self, rec: _Record, task: _TaskRec, entry: CacheEntry) -> None:
+        status, now = task.status, time.time()
+        status.state = TaskState.CACHED
+        status.failure_kind = FailureKind.NONE
+        status.exit_code, status.node = entry.exit_code, entry.node
+        status.detail = f"cached: reused the result of {entry.origin}"
+        status.cached_from = entry.origin
+        status.started_at = status.finished_at = now
+        status.artifacts = dict(entry.artifacts)
+        status.log_sha256, status.log_truncated = entry.log_sha256, entry.log_truncated
+        task.output = entry.output
         rec.status.cache_hits += 1
-        rec.finish_order.append(st.id)
+        rec.finish_order.append(status.id)
 
-    def _fail(self, rec: _Record, t: _TaskRec, detail: str) -> None:
-        t.status.state = TaskState.FAILED_TASK
-        t.status.failure_kind = FailureKind.TASK
-        t.status.detail = detail
-        t.status.finished_at = time.time()
-        rec.finish_order.append(t.status.id)
+    def _fail(self, rec: _Record, task: _TaskRec, detail: str) -> None:
+        status = task.status
+        status.state = TaskState.FAILED_TASK
+        status.failure_kind = FailureKind.TASK
+        status.detail = detail
+        status.finished_at = time.time()
+        rec.finish_order.append(status.id)
 
-    def _finish(self, rec: _Record, t: _TaskRec, res: AttemptResult) -> None:
-        st = t.status
-        st.state, st.failure_kind = _STATUS_MAP.get(
-            res.status, (TaskState.FAILED_INFRA, FailureKind.INFRA))
-        st.exit_code = res.exit_code
-        st.node = res.node
-        st.detail = res.detail
-        st.finished_at = time.time()      # momento en que lo NOTAMOS, no en que acabo
-        st.duration_s = res.duration_s or None
-        st.artifacts = dict(res.artifacts)
-        st.log_sha256, st.log_truncated = res.log_sha256, res.log_truncated
-        t.output = res.output
-        if st.cache_key and self._inflight.get(st.cache_key, (None, None))[1] is t:
-            del self._inflight[st.cache_key]
-            if st.state is TaskState.SUCCEEDED:       # solo se cachean los exitos
-                self._cache.put(st.cache_key, CacheEntry(
-                    st.exit_code, t.output, st.node, dict(st.artifacts), st.log_sha256,
-                    st.log_truncated, f"{rec.status.job_id}/{st.id}"))
-        self._rt.drop_log(t.handle)       # el log final ya esta aqui; liberar el en vivo
-        rec.finish_order.append(st.id)
+    def _commit_result(self, rec: _Record, task: _TaskRec, attempt_no: int,
+                        result: AttemptResult, now: float) -> bool:
+        status = task.status
+        # A duplicate delivery or a response from an older epoch cannot mutate state.
+        if attempt_no != status.attempts or attempt_no <= task.committed_attempt_no:
+            return False
+        task.committed_attempt_no = attempt_no
+        status.state, status.failure_kind = _STATUS_MAP.get(
+            result.status, (TaskState.FAILED_INFRA, FailureKind.INFRA))
+        status.exit_code = result.exit_code
+        status.node = result.node
+        status.detail = result.detail
+        status.finished_at = now
+        status.duration_s = result.duration_s or None
+        status.artifacts = dict(result.artifacts)
+        status.log_sha256, status.log_truncated = result.log_sha256, result.log_truncated
+        task.output = result.output
+        self._rt.drop_log(task.handle)    # el log final ya esta aqui; liberar el en vivo
+
+        attempt = AttemptRecord(
+            attempt=status.attempts,
+            attempt_id=f"{rec.status.job_id}-{task.spec.id}-a{attempt_no}",
+            node=result.node, cause=status.failure_kind,
+            duration_s=(result.duration_s if result.duration_s > 0
+                        else max(0.0, now - task.attempt_started_at)),
+            detail=result.detail, exit_code=result.exit_code,
+            node_id=result.node_id, node_ip=result.node_ip, task_id=task.spec.id,
+            replayed=result.replayed, replayed_from=result.replayed_from,
+        )
+        status.attempt_history.append(attempt)
+        rec.attempt_history.append(attempt)
+
+        retries_used = status.attempts - 1
+        if status.failure_kind in task.spec.retry.on and retries_used < task.spec.retry.max:
+            task.retry_at = now + task.spec.retry.backoff_s
+            # Keep the DAG node active so dependants wait through the backoff.
+            status.state = TaskState.RUNNING
+            rec.status.retrying = True
+        else:
+            task.retry_at = None
+            self._release_cache(rec, task)
+            rec.finish_order.append(status.id)
+        return True
+
+    def _release_cache(self, rec: _Record, task: _TaskRec) -> None:
+        """Resultado definitivo: deja de estar en curso y, si salio bien, se cachea."""
+        status = task.status
+        if status.cache_key and self._inflight.get(status.cache_key, (None, None))[1] is task:
+            del self._inflight[status.cache_key]
+            if status.state is TaskState.SUCCEEDED:       # solo se cachean los exitos
+                self._cache.put(status.cache_key, CacheEntry(
+                    status.exit_code, task.output, status.node, dict(status.artifacts),
+                    status.log_sha256, status.log_truncated, f"{rec.status.job_id}/{status.id}"))
 
     def _summarize(self, rec: _Record) -> None:
-        job, tasks = rec.status, [t.status for t in rec.tasks.values()]
-        if len(tasks) == 1:     # job v1: los campos planos reflejan su unica tarea
-            t = tasks[0]
-            job.failure_kind, job.exit_code, job.node = t.failure_kind, t.exit_code, t.node
-            job.attempts, job.detail, job.artifacts = max(t.attempts, 1), t.detail, dict(t.artifacts)
+        job = rec.status
+        task_statuses = [task.status for task in rec.tasks.values()]
+        job.tasks = task_statuses
+        job.attempts = list(rec.attempt_history)
+        if len(task_statuses) == 1:
+            only = task_statuses[0]
+            job.failure_kind = only.failure_kind
+            job.exit_code = only.exit_code
+            job.node = only.node
+            job.detail = only.detail
+            job.artifacts = dict(only.artifacts)
         else:
-            job.artifacts = {f"{t.id}:{p}": ref for t in tasks for p, ref in t.artifacts.items()}
-        if not all(t.state in TASK_TERMINAL_STATES for t in tasks):
-            return
-        if any(t.state is TaskState.FAILED_INFRA for t in tasks):
+            job.artifacts = {
+                f"{task.id}:{path}": artifact
+                for task in task_statuses for path, artifact in task.artifacts.items()
+            }
+
+        retrying = any(task.retry_at is not None for task in rec.tasks.values())
+        job.retrying = retrying
+        if retrying:
             job.state = JobState.FAILED_INFRA
-        elif any(t.state in _FAILED for t in tasks):
+            if rec.attempt_history:
+                job.failure_kind = rec.attempt_history[-1].cause
+            job.finished_at = None
+            return
+        if not all(status.state in TASK_TERMINAL_STATES for status in task_statuses):
+            job.state = JobState.RUNNING
+            job.finished_at = None
+            return
+        if any(status.state is TaskState.FAILED_INFRA for status in task_statuses):
+            job.state = JobState.FAILED_INFRA
+        elif any(status.state in _FAILED for status in task_statuses):
             job.state = JobState.FAILED_TASK
         else:
             job.state = JobState.SUCCEEDED
-        job.finished_at = max(t.finished_at or 0.0 for t in tasks)
-
+        job.finished_at = max((status.finished_at or 0.0 for status in task_statuses), default=time.time())
 
     def _get(self, job_id: str) -> _Record:
         rec = self._jobs.get(job_id)
@@ -238,35 +312,34 @@ class JobManager:
         if task_id is None and len(rec.tasks) == 1:
             task_id = next(iter(rec.tasks))
         if task_id is not None:
-            t = rec.tasks.get(task_id)
-            if t is None:
+            task = rec.tasks.get(task_id)
+            if task is None:
                 raise JobNotFound(f"{job_id}/{task_id}")
-            attempt = t.status.attempts
-            if t.status.state is TaskState.RUNNING:
-                part = self._rt.read_log(t.handle, from_offset)
+            attempt = task.status.attempts
+            if task.status.state is TaskState.RUNNING:
+                part = self._rt.read_log(task.handle, from_offset)
                 if part is not None:
                     return LogChunk(lines=part.lines, next_offset=part.next_offset,
                                     finished=False, attempt=attempt)
-            lines = split_lines(t.output)
-            finished = t.status.state in TASK_TERMINAL_STATES
+            lines = split_lines(task.output)
+            finished = task.status.state in TASK_TERMINAL_STATES
         else:
             attempt = 0
             lines = [f"[{i}] {ln}" for i in rec.finish_order
                      for ln in split_lines(rec.tasks[i].output)]
-            finished = rec.status.state in TERMINAL_STATES
+            finished = rec.status.state in TERMINAL_STATES and not rec.status.retrying
         return LogChunk(lines=lines[from_offset:], next_offset=max(len(lines), from_offset),
                         finished=finished, attempt=attempt)
 
     def list(self) -> List[JobStatus]:
-        return [self.get(j) for j in self._jobs]
+        return [self.get(job_id) for job_id in self._jobs]
 
     def artifact_ref(self, job_id: str, task_id: str, path: str) -> dict:
-        """Devuelve {sha256, size} del artefacto publicado por una tarea."""
         rec = self._get(job_id)
-        t = rec.tasks.get(task_id)
-        if t is None:
+        task = rec.tasks.get(task_id)
+        if task is None:
             raise ArtifactNotFound(f"task not found: {task_id}")
-        ref = t.status.artifacts.get(os.path.normpath(path))
-        if ref is None:
+        artifact = task.status.artifacts.get(os.path.normpath(path))
+        if artifact is None:
             raise ArtifactNotFound(f"{job_id}/{task_id}/{path}")
-        return ref
+        return artifact

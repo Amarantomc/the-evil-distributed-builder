@@ -4,14 +4,23 @@ import os
 import socket
 
 from domain.i_blob_store import BlobCorrupt, BlobNotFound
+from domain.i_runtime import ResultAckDroppedError
 from ray_runtime.artifact_store import RayBlobStore
 from worker_exec.log_sink import BatchedSink
 from worker_exec.sandbox import run_command
 @ray.remote
 def run_attempt(command: str, timeout_s: int, attempt_id: str,
                 input_hashes: List[str], outputs: List[str],
-                env: Dict[str, str], log_store=None) -> dict:
+                env: Dict[str, str], result_key: str, attempt_no: int,
+                drop_ack: bool = False, log_store=None) -> dict:
     store = RayBlobStore()
+
+    prepared = store.prepare_attempt(result_key, attempt_id, attempt_no)
+    if "committed" in prepared:
+        return _replayed(prepared["committed"])
+    if prepared.get("stale"):
+        return {"status": "STALE_ATTEMPT", "detail": "attempt epoch has been superseded",
+                "node": _node(), "artifacts": {}}
 
     # Traer las entradas (cada una se verifica contra su hash al recibirla)
     blobs = []
@@ -20,13 +29,17 @@ def run_attempt(command: str, timeout_s: int, attempt_id: str,
             blobs.append(store.get(h))
     except BlobNotFound as e:
         # Determinista para el usuario (hash inexistente): fallo de tarea.
-        return {"status": "TASK_FAILED", "exit_code": None, "output": "", "node": _node(),
-                "duration_s": 0.0, "detail": f"input artifact not found: {e.args[0]}",
-                "artifacts": {}}
+        return _commit(store, result_key, attempt_id, attempt_no, {
+            "status": "TASK_FAILED", "exit_code": None, "output": "", "node": _node(),
+            "duration_s": 0.0, "detail": f"input artifact not found: {e.args[0]}",
+            "artifacts": {},
+        }, drop_ack)
     except BlobCorrupt as e:
-        return {"status": "INFRA_FAILED", "exit_code": None, "output": "", "node": _node(),
-                "duration_s": 0.0, "detail": f"corrupt input artifact: {e.args[0]}",
-                "artifacts": {}}
+        return _commit(store, result_key, attempt_id, attempt_no, {
+            "status": "INFRA_FAILED", "exit_code": None, "output": "", "node": _node(),
+            "duration_s": 0.0, "detail": f"corrupt input artifact: {e.args[0]}",
+            "artifacts": {},
+        }, drop_ack)
 
     # Salida en vivo: el actor recibe trozos mientras el comando corre. Nunca rompe la tarea.
     sink = BatchedSink(lambda text: log_store.append.remote(attempt_id, text)) if log_store else None
@@ -54,7 +67,7 @@ def run_attempt(command: str, timeout_s: int, attempt_id: str,
         status = "TASK_FAILED"
     else:
         status = "OK"
-    return {
+    result = {
         "status": status,
         "exit_code": res.exit_code,
         "output": res.output,
@@ -65,6 +78,28 @@ def run_attempt(command: str, timeout_s: int, attempt_id: str,
         "log_sha256": log_sha,
         "log_truncated": res.truncated,
     }
+    return _commit(store, result_key, attempt_id, attempt_no, result, drop_ack)
+
+
+def _commit(store: RayBlobStore, result_key: str, attempt_id: str, attempt_no: int,
+            result: dict, drop_ack: bool) -> dict:
+    committed = store.commit_result(result_key, attempt_id, attempt_no, result)
+    if committed.get("stale"):
+        return {"status": "STALE_ATTEMPT", "detail": "attempt epoch has been superseded",
+                "node": result.get("node"), "artifacts": {}}
+    canonical = committed["committed"]
+    if drop_ack or os.environ.get("CI_FAULT_DROP_ACK") == "1":
+        raise ResultAckDroppedError(
+            f"injected lost acknowledgment after commit for {result_key} "
+            f"({canonical['attempt_id']})")
+    return canonical["result"]
+
+
+def _replayed(committed: dict) -> dict:
+    result = dict(committed["result"])
+    result["replayed"] = True
+    result["replayed_from"] = committed["attempt_id"]
+    return result
 
 
 @ray.remote
