@@ -32,6 +32,24 @@ from domain.spec_error import InvalidJobSpec
 # upload(local_path, dest_in_workdir) -> ArtifactRef
 Uploader = Callable[[str, str], ArtifactRef]
 
+
+class _PipelineLoader(yaml.SafeLoader):
+    """Use YAML 1.2 boolean words so `on` remains a mapping key/string."""
+
+
+# PyYAML's default YAML 1.1 resolver treats `on`, `off`, `yes` and `no` as
+# booleans. In retry mappings that turns the valid key `on` into Python True.
+# Copy the resolver table so this parser's compatibility rule stays local.
+_PipelineLoader.yaml_implicit_resolvers = {
+    initial: [(tag, pattern) for tag, pattern in resolvers
+              if tag != "tag:yaml.org,2002:bool"]
+    for initial, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_PipelineLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool", re.compile(r"^(?:true|false)$", re.IGNORECASE),
+    list("tTfF"),
+)
+
 _JOB_KEYS = {"name", "client_request_id", "tasks"}
 _TASK_KEYS = {"id", "command", "deps", "inputs", "uses", "outputs", "env",
               "timeout_s", "resources", "retry"}
@@ -64,7 +82,7 @@ def parse_pipeline_text(text: str, upload: Optional[Uploader] = None,
                         source: str = "pipeline") -> JobSpec:
     """Texto YAML/JSON -> JobSpec validado (lo usa la API HTTP, que no tiene un path)."""
     try:
-        doc = yaml.safe_load(text)
+        doc = yaml.load(text, Loader=_PipelineLoader)
     except yaml.YAMLError as e:
         raise InvalidJobSpec([f"{source}: cannot parse file: {e}"]) from e
     return parse_pipeline(doc, upload)

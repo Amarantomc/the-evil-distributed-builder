@@ -1,0 +1,6 @@
+name: fault-drop-ack-idempotency
+tasks:
+  - id: build
+    command: "printf 'committed once\\n' > result.txt"
+    outputs: [result.txt]
+    retry: {on: [NETWORK], max: 1, backoff_s: 0.1}

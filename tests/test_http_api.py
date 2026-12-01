@@ -21,7 +21,7 @@ class InstantRuntime(Runtime):
     def __init__(self):
         self.tasks = {}
 
-    def submit_attempt(self, attempt_id, task):
+    def submit_attempt(self, attempt_id, task, result_key=None, attempt_no=1):
         self.tasks[attempt_id] = task
         return attempt_id
 

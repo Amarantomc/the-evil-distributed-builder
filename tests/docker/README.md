@@ -63,6 +63,30 @@ docker exec ci-gateway python -m gateway.cli status <JOB_ID>
 Durante la recuperación puede verse `FAILED_INFRA` con `retrying: true` y el intento `WORKER`;
 tras el backoff y el segundo intento debe terminar en `SUCCEEDED`. En
 `attempts[]`, compara el nodo del primer intento con el del intento exitoso.
+
+## Resultado confirmado con ACK perdido
+
+El ledger de resultados vive en el actor del artifact store, colocado en el head.
+Para inyectar una pérdida después del commit, levanta `ray-head` con
+`-e CI_FAULT_DROP_ACK=1` antes de iniciar Ray. El `JobManagerActor` hereda esa
+variable; el worker también puede activarla en su propio entorno. Ejecuta desde
+PowerShell:
+
+```powershell
+./tests/docker/test-idempotent-result.ps1
+```
+
+El script espera dos registros de intento: `NETWORK` para el ACK perdido y un
+segundo intento con `replayed: true`, que recupera el resultado confirmado sin
+volver a ejecutar el comando. El job debe quedar `SUCCEEDED` con un solo artefacto.
+Quita `CI_FAULT_DROP_ACK` al recrear `ray-head` para desactivar la inyección.
+
+La garantía es at-least-once para ejecutar el comando y exactly-once para
+confirmar el resultado y su manifiesto de artefactos mientras viva el actor
+ledger. Efectos externos arbitrarios del comando (por ejemplo, una petición a
+un servicio externo) no se pueden deshacer ni deduplicar sin cooperación de ese
+servicio. Si un worker cae antes de registrar el resultado, el comando puede
+ejecutarse otra vez. Los blobs se deduplican por SHA-256 en el artifact store.
 Cada intento también incluye `node_id` y `node_ip`. Ray conserva estos datos en
 el error de caída; el gateway asocia el ID con el hostname/IP que observó al
 enviar la tarea. Para que `node` muestre `ray-worker-1`, configura el hostname
