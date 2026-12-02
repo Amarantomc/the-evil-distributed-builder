@@ -24,11 +24,15 @@ class TaskState(str, Enum):
     FAILED_TASK = "FAILED_TASK"
     FAILED_INFRA = "FAILED_INFRA"
     SKIPPED = "SKIPPED"            # una dependencia fallo: nunca se ejecuto
+    CACHED = "CACHED"              # no se ejecuto: se reutilizo el resultado de una ejecucion previa
 
 
 TASK_TERMINAL_STATES = {
     TaskState.SUCCEEDED, TaskState.FAILED_TASK, TaskState.FAILED_INFRA, TaskState.SKIPPED,
+    TaskState.CACHED,
 }
+# CACHED cuenta como exito: sus dependientes pueden arrancar y el job no falla por ella.
+TASK_OK_STATES = {TaskState.SUCCEEDED, TaskState.CACHED}
 
 DEFAULT_TASK_ID = "main"  # id de la tarea de un job v1 (sin `tasks`)
 
@@ -71,6 +75,7 @@ class TaskSpec:
     env: Dict[str, str] = field(default_factory=dict)
     timeout_s: int = 60
     resources: Resources = field(default_factory=Resources)
+    cache: bool = True                                            # False: ejecutar siempre y no cachear
     retry: "RetryPolicy" = field(default_factory=lambda: RetryPolicy())
     pin: Optional[str] = None            # Ray node hostname/address (optional hard affinity)
 
@@ -128,6 +133,7 @@ class JobSpec:
     input_artifacts: List[ArtifactRef] = field(default_factory=list)  # artefactos de otras tareas
     outputs: List[str] = field(default_factory=list)              # rutas a publicar
     tasks: List[TaskSpec] = field(default_factory=list)
+    no_cache: bool = False                   # `ci submit --no-cache`: ninguna tarea usa la cache
     pin: Optional[str] = None                  # afinidad para el job v1 de una sola tarea
 
     def as_tasks(self) -> List[TaskSpec]:
@@ -166,6 +172,10 @@ class TaskStatus:
     duration_s: Optional[float] = None   # lo que tardo el comando en el worker (sin cola)
     detail: str = ""
     artifacts: Dict[str, Dict] = field(default_factory=dict)  # path -> {sha256, size}
+    log_sha256: Optional[str] = None     # log final guardado como blob (dura mas que el log en vivo)
+    log_truncated: bool = False          # la salida se paso del limite y se corto
+    cache_key: Optional[str] = None      # sha256 de lo que determina el resultado; None si no se cachea
+    cached_from: Optional[str] = None    # "job/tarea" cuyo resultado se reutilizo (solo en CACHED)
 
     def to_dict(self) -> Dict:
         d = asdict(self)
@@ -205,6 +215,8 @@ class JobStatus:
     detail: str = ""
     artifacts: Dict[str, Dict] = field(default_factory=dict)  # path -> {sha256, size}
     tasks: List[TaskStatus] = field(default_factory=list)
+    cache_hits: int = 0      # tareas resueltas desde la cache
+    cache_misses: int = 0    # tareas con cache activa que hubo que ejecutar
 
     def to_dict(self) -> Dict:
         d = asdict(self)

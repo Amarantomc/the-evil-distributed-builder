@@ -28,6 +28,7 @@ dentro del propio YAML. La cabecera de cada archivo repite `Requiere` y `Esperad
 | 18 | Reserva de CPU y memoria compitiendo por los workers                    | python3                   | SUCCEEDED      |
 | 19 | 8 MB + 300 ficheros verificados por sha256 en 3 consumidores            | python3 >= 3.9            | SUCCEEDED      |
 | 20 | Trabajo identico repetido a proposito (linea base sin cache)            | python3, pip, red         | SUCCEEDED      |
+| 21 | Logs en vivo: una linea por segundo, visibles mientras la tarea corre   | python3                   | SUCCEEDED      |
 
 ## Como se calcula el estado del job
 
@@ -39,7 +40,7 @@ dentro del propio YAML. La cabecera de cada archivo repite `Requiere` y `Esperad
 
 ## Estado esperado de cada tarea
 
-### Casos que terminan bien (01-09, 11, 12, 18, 19, 20)
+### Casos que terminan bien (01-09, 11, 12, 18-21)
 
 Todas las tareas terminan `SUCCEEDED` con exit code 0.
 
@@ -59,12 +60,17 @@ Todas las tareas terminan `SUCCEEDED` con exit code 0.
 | 18 | cpu-heavy-a/b/c, mem-hungry, light -> report                                            |
 | 19 | generate -> verify-1, verify-2, verify-3 (paralelo) -> final                            |
 | 20 | compute-1/2/3, install-six-1/2 -> compare, check-six                                    |
+| 21 | ticker, py-ticker (paralelo); ticker -> after                                           |
 
 Notas:
 - **18**: cada `cpu-heavy` pide 2 CPU. Con un solo worker de 2 CPU (como en el README) corren de
   una en una; con mas CPU, en paralelo. El resultado es el mismo, cambia la duracion total.
 - **20**: ejecuta tres veces el mismo calculo y dos veces la misma instalacion a proposito. Sirve
   como linea base: cuando exista la cache por contenido, las repeticiones deberian ser "hit".
+- **21**: comprueba el streaming. `ticker` dura ~11 s y sus lineas `tick N/10` deben aparecer
+  espaciadas ~1 s en el panel de la tarea (o con `--follow`), no todas de golpe al final.
+  `py-ticker` mezcla stdout y stderr en orden y su ultima linea no lleva salto: se muestra al
+  cerrar la tarea. Si todo aparece junto al acabar, el log en vivo no esta funcionando.
 
 ### Casos que fallan (10, 13-17)
 

@@ -21,9 +21,9 @@ def _print(obj):
     print(json.dumps(obj, indent=2, ensure_ascii=False))
 
 
-def _follow(gw, job_id, offset=0, poll_s=0.5):
+def _follow(gw, job_id, offset=0, poll_s=0.5, task_id=None):
     while True:
-        chunk = gw.stream_logs(job_id, offset)
+        chunk = gw.stream_logs(job_id, offset, task_id)
         for line in chunk.lines:
             print(line)
         offset = chunk.next_offset
@@ -44,6 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=int, default=None, help="por defecto 60")
     s.add_argument("--request-id", default=None)
     s.add_argument("--wait", action="store_true")
+    s.add_argument("--no-cache", action="store_true",
+                   help="ejecutar todas las tareas aunque haya resultado en cache")
     s.add_argument("--pin", action="append", default=[], metavar="TASK=NODE",
                    help="fijar una tarea DAG a un hostname Ray; repetible, p.ej. build=ray-worker-1")
     s.add_argument("--input", action="append", default=[], metavar="LOCAL:DEST",
@@ -60,6 +62,8 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("job_id")
     lg = sub.add_parser("logs")
     lg.add_argument("job_id")
+    lg.add_argument("--task", default=None,
+                    help="logs de una tarea, en vivo mientras corre (sin --task: tareas ya terminadas)")
     lg.add_argument("--from", dest="offset", type=int, default=0)
     lg.add_argument("--follow", action="store_true")
     sub.add_parser("list")
@@ -91,6 +95,7 @@ def _build_spec(a, gw) -> JobSpec:
             raise SystemExit("-f no se combina con COMMAND, --input, --input-from, --output ni --timeout")
         spec = load_pipeline(a.file, upload=lambda local, dest: _upload(gw, local, dest))
         spec.client_request_id = a.request_id or spec.client_request_id
+        spec.no_cache = a.no_cache
         _apply_dag_pins(spec, a.pin)
         return spec
     if not a.command:
@@ -116,7 +121,8 @@ def _build_spec(a, gw) -> JobSpec:
 
     pin = _single_task_pin(a.pin)
     return JobSpec(command=a.command, timeout_s=a.timeout or 60, client_request_id=a.request_id,
-                   outputs=a.output, inputs=inputs, input_artifacts=from_jobs, pin=pin)
+                   outputs=a.output, inputs=inputs, input_artifacts=from_jobs, pin=pin,
+                   no_cache=a.no_cache)
 
 
 def _apply_dag_pins(spec: JobSpec, assignments) -> None:
@@ -177,9 +183,9 @@ def main(argv=None) -> int:
             _print(gw.get_job(a.job_id).to_dict())
         elif a.cmd == "logs":
             if a.follow:
-                _follow(gw, a.job_id, a.offset)
+                _follow(gw, a.job_id, a.offset, task_id=a.task)
             else:
-                chunk = gw.stream_logs(a.job_id, a.offset)
+                chunk = gw.stream_logs(a.job_id, a.offset, a.task)
                 print("\n".join(chunk.lines))
                 print(f"-- next_offset={chunk.next_offset} finished={chunk.finished}",
                       file=sys.stderr)

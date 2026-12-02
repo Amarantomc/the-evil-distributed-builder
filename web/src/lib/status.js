@@ -6,6 +6,7 @@ export const STATUS = {
   FAILED_INFRA: { label: "Infrastructure failure", kind: "infra" },
   RUNNING:      { label: "Running",                kind: "running" },
   PENDING:      { label: "Waiting",                kind: "pending" },
+  CACHED:       { label: "Cached",                 kind: "success" },
   SKIPPED:      { label: "Skipped",                kind: "skipped" },
   CANCELLED:    { label: "Cancelled",              kind: "skipped" },
 };
