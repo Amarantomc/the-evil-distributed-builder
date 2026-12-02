@@ -91,3 +91,32 @@ class RayRuntime(Runtime):
     def blobs_available(self, hashes: List[str]) -> bool:
         return all(self._blobs.has(h) for h in hashes)
 
+
+def _replayed_result(committed: dict) -> AttemptResult:
+    result = dict(committed["result"])
+    result["replayed"] = True
+    result["replayed_from"] = committed["attempt_id"]
+    return AttemptResult(**result)
+
+
+def _resolve_node_id(pin: str) -> str:
+    """Resolve an operator-facing hostname/address to a live Ray node ID."""
+    nodes = [node for node in ray.nodes() if node.get("Alive")]
+    matches = []
+    for node in nodes:
+        aliases = {
+            node.get("NodeManagerHostname"), node.get("NodeManagerAddress"),
+            node.get("NodeID"),
+        }
+        if pin in aliases:
+            matches.append(node)
+    if len(matches) == 1:
+        return matches[0]["NodeID"]
+    available = sorted({
+        alias for node in nodes
+        for alias in (node.get("NodeManagerHostname"), node.get("NodeManagerAddress"))
+        if alias
+    })
+    if not matches:
+        raise ValueError(f"cannot pin task: Ray node '{pin}' is not alive; available nodes: {available}")
+    raise ValueError(f"cannot pin task: Ray node name '{pin}' is ambiguous")

@@ -1,0 +1,51 @@
+{
+  "nodes": [
+    {
+      "node_id": "f724d5cd",
+      "alive": true,
+      "resources": {
+        "node:172.20.0.5": 1.0,
+        "memory": 2823056589.0,
+        "object_store_memory": 1209881395.0
+      }
+    },
+    {
+      "node_id": "a2373669",
+      "alive": true,
+      "resources": {
+        "node:172.20.0.4": 1.0,
+        "memory": 1449286452.0,
+        "object_store_memory": 621122764.0,
+        "CPU": 2.0
+      }
+    },
+    {
+      "node_id": "25d8db8b",
+      "alive": true,
+      "resources": {
+        "memory": 1449303655.0,
+        "object_store_memory": 621130137.0,
+        "CPU": 2.0,
+        "node:172.20.0.3": 1.0
+      }
+    },
+    {
+      "node_id": "37115709",
+      "alive": true,
+      "resources": {
+        "node:__internal_head__": 1.0,
+        "node:172.20.0.2": 1.0,
+        "memory": 2359235380.0,
+        "object_store_memory": 1011100876.0
+      }
+    }
+  ],
+  "task_distribution": {
+    "exp-w2": 4,
+    "exp-w1": 4
+  },
+  "artifact_store": {
+    "blobs": 0,
+    "bytes": 0
+  }
+}

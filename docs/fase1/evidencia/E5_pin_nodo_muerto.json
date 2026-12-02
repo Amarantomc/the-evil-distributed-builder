@@ -1,0 +1,70 @@
+{
+  "job_id": "9bd8a173",
+  "state": "FAILED_INFRA",
+  "command": "echo pinned",
+  "name": "",
+  "task_id": "main",
+  "failure_kind": "INFRA",
+  "retrying": false,
+  "exit_code": null,
+  "node": null,
+  "attempts": [
+    {
+      "attempt": 1,
+      "node": null,
+      "cause": "INFRA",
+      "attempt_id": "9bd8a173-main-a1",
+      "duration_s": 2.6226043701171875e-06,
+      "detail": "cannot pin task: Ray node 'exp-w1' is not alive; available nodes: ['172.20.0.2', '172.20.0.4', '172.20.0.5', 'exp-gw', 'exp-head', 'exp-w2']",
+      "exit_code": null,
+      "node_id": null,
+      "node_ip": null,
+      "task_id": "main",
+      "replayed": false,
+      "replayed_from": null
+    }
+  ],
+  "submitted_at": 1796189226.7017276,
+  "finished_at": 1796189226.703569,
+  "detail": "cannot pin task: Ray node 'exp-w1' is not alive; available nodes: ['172.20.0.2', '172.20.0.4', '172.20.0.5', 'exp-gw', 'exp-head', 'exp-w2']",
+  "artifacts": {},
+  "tasks": [
+    {
+      "id": "main",
+      "command": "echo pinned",
+      "deps": [],
+      "state": "FAILED_INFRA",
+      "failure_kind": "INFRA",
+      "exit_code": null,
+      "node": null,
+      "attempts": 1,
+      "attempt_history": [
+        {
+          "attempt": 1,
+          "node": null,
+          "cause": "INFRA",
+          "attempt_id": "9bd8a173-main-a1",
+          "duration_s": 2.6226043701171875e-06,
+          "detail": "cannot pin task: Ray node 'exp-w1' is not alive; available nodes: ['172.20.0.2', '172.20.0.4', '172.20.0.5', 'exp-gw', 'exp-head', 'exp-w2']",
+          "exit_code": null,
+          "node_id": null,
+          "node_ip": null,
+          "task_id": "main",
+          "replayed": false,
+          "replayed_from": null
+        }
+      ],
+      "started_at": 1796189226.7035663,
+      "finished_at": 1796189226.703569,
+      "duration_s": null,
+      "detail": "cannot pin task: Ray node 'exp-w1' is not alive; available nodes: ['172.20.0.2', '172.20.0.4', '172.20.0.5', 'exp-gw', 'exp-head', 'exp-w2']",
+      "artifacts": {},
+      "log_sha256": null,
+      "log_truncated": false,
+      "cache_key": null,
+      "cached_from": null
+    }
+  ],
+  "cache_hits": 0,
+  "cache_misses": 0
+}

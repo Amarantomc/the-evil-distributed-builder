@@ -1,0 +1,47 @@
+[01:25:35] cluster: exp-head (0 CPU) + exp-w1, exp-w2 (2 CPU c/u) + exp-gw (0 CPU)
+[01:25:35] E0: reparto de 8 tareas cortas (ping) entre nodos
+[01:25:39]     {"exp-w2":4,"exp-w1":4}
+[01:25:41] E0: mismo client_request_id dos veces -> job d164c44c y job d164c44c
+[01:25:41] E1: 8 envios concurrentes de 'sleep 5' (1 CPU c/u) contra 4 slots de CPU
+[01:25:54]     {"submit_8_jobs_s":0.09,"makespan_s":10.12,"per_node":{"exp-w1":4,"exp-w2":4},"states":{"SUCCEEDED":8}}
+[01:25:54]     arranques (s desde el primero): [0.0,0.0,0.02,0.03,5.06,5.07,5.12,5.12]
+[01:25:54] E2: tarea que pide 4 CPU (ningun nodo tiene mas de 2)
+[01:26:17]     tras 20 s: job 2c414b36 state=RUNNING task=RUNNING
+[01:26:17]     ray status: Pending:  (no pending nodes) Pending Demands:  {'CPU': 4.0}: 1+ pending tasks/actors 
+[01:26:17] E3: el comando mata a su proceso worker (kill -9 $PPID); politica por defecto WORKER x3
+  state=FAILED_INFRA failure_kind=WORKER
+  a1 node=null cause=WORKER exit=null replayed=false dur=1.14s :: WorkerCrashedError: The worker died unexpectedly while executing this task. Check python-core-worker-*.log fil
+  a2 node=null cause=WORKER exit=null replayed=false dur=2.23s :: WorkerCrashedError: The worker died unexpectedly while executing this task. Check python-core-worker-*.log fil
+  a3 node=null cause=WORKER exit=null replayed=false dur=2.24s :: WorkerCrashedError: The worker died unexpectedly while executing this task. Check python-core-worker-*.log fil
+  a4 node=null cause=WORKER exit=null replayed=false dur=2.21s :: WorkerCrashedError: The worker died unexpectedly while executing this task. Check python-core-worker-*.log fil
+[01:26:33] E4: cae un nodo entero en mitad de 'sleep 25'
+[01:26:34]     job 62392189 corria en exp-w1 -> docker kill
+[01:26:35]     el fallo del intento 1 fue visible a los 1.3 s del kill
+  state=SUCCEEDED failure_kind=NONE
+  a1 node=exp-w1 cause=WORKER exit=null replayed=false dur=1.51s :: NodeDiedError: Task failed because the node it was running on is dead or unavailable. Node IP: 172.20.0.3, nod
+  a2 node=exp-w2 cause=NONE exit=0 replayed=false dur=25.03s :: 
+[01:27:06] E5: tarea fijada a exp-w1, que esta muerto
+  state=FAILED_INFRA failure_kind=INFRA
+  a1 node=null cause=INFRA exit=null replayed=false dur=0s :: cannot pin task: Ray node 'exp-w1' is not alive; available nodes: ['172.20.0.2', '172.20.0.4', '172.20.0.5', '
+[01:27:12]     exp-w1 recreado; vuelve a haber 4 nodos
+[01:27:12] E6: muere el actor JobManager (coordinador) con un job terminado y otro en curso
+[01:27:20]     killed job_manager-5702b742 
+    ## status del job terminado (6beba1da)
+    no encontrado: '6beba1da'
+    exit=2
+    ## status del job en curso (66d7fd03)
+    no encontrado: '66d7fd03'
+    exit=2
+    ## ledger para 66d7fd03:main (lo escribe el worker, no el coordinador)
+    null
+    ## artifact store antes / despues
+    {"blobs":10,"bytes":495}
+    {"blobs":10,"bytes":495}
+[01:27:38] E7: ACK perdido tras el commit (cluster nuevo con CI_FAULT_DROP_ACK=1 en el head)
+[01:27:46] cluster: exp-head (0 CPU) + exp-w1, exp-w2 (2 CPU c/u) + exp-gw (0 CPU)
+  state=SUCCEEDED failure_kind=NONE
+  a1 node=null cause=NETWORK exit=null replayed=false dur=1.22s :: RayTaskError(ResultAckDroppedError): [36mray::run_attempt()[39m (pid=119, ip=172.20.0.4)
+  File "/app/src/ra
+  a2 node=exp-w2 cause=NONE exit=0 replayed=true dur=0s :: 
+[01:27:51]     artefactos: ["result.txt"]
+[01:27:51] fin; evidencia en docs/fase1/evidencia/

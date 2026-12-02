@@ -1,0 +1,108 @@
+{
+  "job_id": "5fbda99d",
+  "state": "SUCCEEDED",
+  "command": "printf 'committed once\\n' > result.txt",
+  "name": "fault-drop-ack-idempotency",
+  "task_id": "build",
+  "failure_kind": "NONE",
+  "retrying": false,
+  "exit_code": 0,
+  "node": "exp-w2",
+  "attempts": [
+    {
+      "attempt": 1,
+      "node": null,
+      "cause": "NETWORK",
+      "attempt_id": "5fbda99d-build-a1",
+      "duration_s": 1.219672679901123,
+      "detail": "RayTaskError(ResultAckDroppedError): \u001b[36mray::run_attempt()\u001b[39m (pid=119, ip=172.20.0.4)\n  File \"/app/src/ray_runtime/executor.py\", line 81, in run_attempt\n    return _commit(store, result_key, attempt_id, attempt_no, result, drop_ack)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/app/src/ray_runtime/executor.py\", line 92, in _commit\n    raise ResultAckDroppedError(\ndomain.i_runtime.ResultAckDroppedError: injected lost acknowledgment after commit for 5fbda99d:build (5fbda99d-build-a1)",
+      "exit_code": null,
+      "node_id": null,
+      "node_ip": null,
+      "task_id": "build",
+      "replayed": false,
+      "replayed_from": null
+    },
+    {
+      "attempt": 2,
+      "node": "exp-w2",
+      "cause": "NONE",
+      "attempt_id": "5fbda99d-build-a2",
+      "duration_s": 0.0028586387634277344,
+      "detail": "",
+      "exit_code": 0,
+      "node_id": null,
+      "node_ip": null,
+      "task_id": "build",
+      "replayed": true,
+      "replayed_from": "5fbda99d-build-a1"
+    }
+  ],
+  "submitted_at": 1796189266.7273245,
+  "finished_at": 1796189270.3420823,
+  "detail": "",
+  "artifacts": {
+    "result.txt": {
+      "sha256": "08ee279d09d077e4aa8ba98f4fbe8117ce8d655c4705497e155cf1346ae6078b",
+      "size": 10240
+    }
+  },
+  "tasks": [
+    {
+      "id": "build",
+      "command": "printf 'committed once\\n' > result.txt",
+      "deps": [],
+      "state": "SUCCEEDED",
+      "failure_kind": "NONE",
+      "exit_code": 0,
+      "node": "exp-w2",
+      "attempts": 2,
+      "attempt_history": [
+        {
+          "attempt": 1,
+          "node": null,
+          "cause": "NETWORK",
+          "attempt_id": "5fbda99d-build-a1",
+          "duration_s": 1.219672679901123,
+          "detail": "RayTaskError(ResultAckDroppedError): \u001b[36mray::run_attempt()\u001b[39m (pid=119, ip=172.20.0.4)\n  File \"/app/src/ray_runtime/executor.py\", line 81, in run_attempt\n    return _commit(store, result_key, attempt_id, attempt_no, result, drop_ack)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/app/src/ray_runtime/executor.py\", line 92, in _commit\n    raise ResultAckDroppedError(\ndomain.i_runtime.ResultAckDroppedError: injected lost acknowledgment after commit for 5fbda99d:build (5fbda99d-build-a1)",
+          "exit_code": null,
+          "node_id": null,
+          "node_ip": null,
+          "task_id": "build",
+          "replayed": false,
+          "replayed_from": null
+        },
+        {
+          "attempt": 2,
+          "node": "exp-w2",
+          "cause": "NONE",
+          "attempt_id": "5fbda99d-build-a2",
+          "duration_s": 0.0028586387634277344,
+          "detail": "",
+          "exit_code": 0,
+          "node_id": null,
+          "node_ip": null,
+          "task_id": "build",
+          "replayed": true,
+          "replayed_from": "5fbda99d-build-a1"
+        }
+      ],
+      "started_at": 1796189270.3420784,
+      "finished_at": 1796189270.3420823,
+      "duration_s": 0.0028586387634277344,
+      "detail": "",
+      "artifacts": {
+        "result.txt": {
+          "sha256": "08ee279d09d077e4aa8ba98f4fbe8117ce8d655c4705497e155cf1346ae6078b",
+          "size": 10240
+        }
+      },
+      "log_sha256": null,
+      "log_truncated": false,
+      "cache_key": null,
+      "cached_from": null
+    }
+  ],
+  "cache_hits": 0,
+  "cache_misses": 0
+}
