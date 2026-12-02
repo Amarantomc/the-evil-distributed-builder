@@ -12,15 +12,12 @@ Decisiones que conviene recordar:
 """
 from typing import Dict, List
 import ray
-from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from domain.artifact import sha256_hex
 from domain.i_blob_store import BlobCorrupt, BlobNotFound, BlobStore
-from domain.result_ledger import ResultLedger
 
 NAMESPACE = "ci"
-# Bump the name when adding actor methods: detached actors keep the old class alive.
-STORE_NAME = "artifact_store_v2"
+STORE_NAME = "artifact_store"
 
 
 
@@ -31,7 +28,6 @@ class ArtifactStoreActor:
     def __init__(self):
         self._refs: Dict[str, "ray.ObjectRef"] = {}
         self._sizes: Dict[str, int] = {}
-        self._ledger = ResultLedger()
 
     def put(self, data: bytes) -> str:
         h = sha256_hex(data)
@@ -53,29 +49,11 @@ class ArtifactStoreActor:
     def stats(self) -> dict:
         return {"blobs": len(self._refs), "bytes": sum(self._sizes.values())}
 
-    def prepare_attempt(self, result_key: str, attempt_id: str, attempt_no: int) -> dict:
-        """Atomically return a committed result or register the current attempt epoch."""
-        return self._ledger.prepare_attempt(result_key, attempt_id, attempt_no)
-
-    def commit_result(self, result_key: str, attempt_id: str, attempt_no: int,
-                      result: dict) -> dict:
-        """First valid commit wins; repeated commits return the same canonical result."""
-        return self._ledger.commit_result(result_key, attempt_id, attempt_no, result)
-
-    def get_result(self, result_key: str):
-        return self._ledger.get_result(result_key)
-
 
 def get_or_create_store():
-    head = next((node for node in ray.nodes() if node.get("Alive") and
-                 node.get("Resources", {}).get("node:__internal_head__")), None)
-    if head is None:
-        raise RuntimeError("cannot place the artifact/result store: Ray head node was not found")
     return ArtifactStoreActor.options(
         name=STORE_NAME, namespace=NAMESPACE,
-        get_if_exists=True, lifetime="detached",
-        scheduling_strategy=NodeAffinitySchedulingStrategy(node_id=head["NodeID"], soft=False),
-    ).remote()
+        get_if_exists=True, lifetime="detached").remote()
 
 
 class RayBlobStore(BlobStore):
@@ -101,13 +79,3 @@ class RayBlobStore(BlobStore):
 
     def stats(self) -> dict:
         return ray.get(self._h.stats.remote())
-
-    def prepare_attempt(self, result_key: str, attempt_id: str, attempt_no: int) -> dict:
-        return ray.get(self._h.prepare_attempt.remote(result_key, attempt_id, attempt_no))
-
-    def commit_result(self, result_key: str, attempt_id: str, attempt_no: int,
-                      result: dict) -> dict:
-        return ray.get(self._h.commit_result.remote(result_key, attempt_id, attempt_no, result))
-
-    def get_result(self, result_key: str):
-        return ray.get(self._h.get_result.remote(result_key))
