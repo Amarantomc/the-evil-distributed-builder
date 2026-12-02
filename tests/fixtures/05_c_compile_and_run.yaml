@@ -1,0 +1,59 @@
+# 05 - C: compila el mismo programa con -O0 y -O2 en paralelo y compara resultados.
+# Requiere: gcc (o cc). En Docker van incluidos en la imagen (ver Dockerfile).
+# Esperado: SUCCEEDED.
+# Sin cache: la compilacion se repite en cada run; aqui es barata (un solo .c).
+name: 05-c-compile-and-run
+tasks:
+  - id: check-toolchain
+    command: |
+      command -v cc >/dev/null || { echo "falta un compilador C en el worker" >&2; exit 127; }
+      cc --version | head -1
+
+  - id: write-source
+    command: |
+      mkdir -p src
+      cat > src/primes.c <<'EOF'
+      #include <stdio.h>
+      #include <stdlib.h>
+
+      int main(int argc, char **argv) {
+          long n = argc > 1 ? atol(argv[1]) : 2000000;
+          char *sieve = calloc(n + 1, 1);
+          long count = 0, sum = 0;
+          for (long i = 2; i <= n; i++) {
+              if (!sieve[i]) {
+                  count++;
+                  sum += i;
+                  for (long j = i * i; j <= n; j += i) sieve[j] = 1;
+              }
+          }
+          printf("primes<=%ld count=%ld sum=%ld\n", n, count, sum);
+          free(sieve);
+          return 0;
+      }
+      EOF
+    deps: [check-toolchain]
+    outputs: [src]
+
+  - id: build-o0
+    command: mkdir -p build-o0 && cc -std=c11 -O0 -Wall -Wextra -Werror -o build-o0/primes src/primes.c
+    deps: [write-source]
+    uses: ["write-source:src"]
+    outputs: [build-o0]
+
+  - id: build-o2
+    command: mkdir -p build-o2 && cc -std=c11 -O2 -Wall -Wextra -Werror -o build-o2/primes src/primes.c
+    deps: [write-source]
+    uses: ["write-source:src"]
+    outputs: [build-o2]
+
+  - id: run-and-compare
+    command: |
+      chmod +x build-o0/primes build-o2/primes
+      ./build-o0/primes > o0.txt
+      ./build-o2/primes > o2.txt
+      cat o0.txt
+      diff o0.txt o2.txt && echo "-O0 y -O2 coinciden"
+      grep -q "count=148933 sum=142913828922" o2.txt && echo "valor conocido OK (Project Euler 10)"
+    deps: [build-o0, build-o2]
+    uses: ["build-o0:build-o0", "build-o2:build-o2"]

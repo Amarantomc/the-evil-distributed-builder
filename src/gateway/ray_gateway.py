@@ -1,12 +1,13 @@
 from collections import Counter
 from dataclasses import asdict
-from typing import List
+from typing import List, Optional
 
 import ray
 
 from api.ci_service import CiService, LogChunk
-from api.job_status import ArtifactNotFound, FailureKind, JobNotFound, JobSpec, JobState, JobStatus
+from api.job_status import ArtifactNotFound, JobNotFound, JobSpec, JobStatus
 from domain.i_blob_store import BlobNotFound
+from domain.spec_error import InvalidJobSpec, UnsupportedJobSpec
 from ray_runtime import cluster
 from ray_runtime.artifact_store import RayBlobStore, get_or_create_store
 from ray_runtime.executor import whoami
@@ -14,10 +15,7 @@ from ray_runtime.executor import whoami
 
 
 def _to_status(d: dict) -> JobStatus:
-    d = dict(d)
-    d["state"] = JobState(d["state"])
-    d["failure_kind"] = FailureKind(d["failure_kind"])
-    return JobStatus(**d)
+    return JobStatus.from_dict(d)
 
 def _call(ref, what: str):
     """ray.get traduciendo errores de dominio (llegan envueltos en RayTaskError)."""
@@ -26,6 +24,8 @@ def _call(ref, what: str):
     except ray.exceptions.RayTaskError as e:
         if isinstance(e.cause, (JobNotFound, ArtifactNotFound)):
             raise type(e.cause)(what) from None
+        if isinstance(e.cause, (InvalidJobSpec, UnsupportedJobSpec)):
+            raise e.cause from None
         raise
 
 class RayGateway(CiService):
@@ -35,13 +35,14 @@ class RayGateway(CiService):
         self._blobs = RayBlobStore(get_or_create_store())
 
     def submit_job(self, spec: JobSpec) -> str:
-        return ray.get(self._mgr.submit.remote(asdict(spec)))
+        return _call(self._mgr.submit.remote(asdict(spec)), "submit")
 
     def get_job(self, job_id: str) -> JobStatus:
         return _to_status(_call(self._mgr.get.remote(job_id), job_id))
 
-    def stream_logs(self, job_id: str, from_offset: int = 0) -> LogChunk:
-         return LogChunk(**_call(self._mgr.logs.remote(job_id, from_offset), job_id))
+    def stream_logs(self, job_id: str, from_offset: int = 0, task_id: Optional[str] = None) -> LogChunk:
+        what = f"{job_id}/{task_id}" if task_id else job_id
+        return LogChunk(**_call(self._mgr.logs.remote(job_id, from_offset, task_id), what))
 
     def list_jobs(self) -> List[JobStatus]:
         return [_to_status(d) for d in ray.get(self._mgr.list.remote())]

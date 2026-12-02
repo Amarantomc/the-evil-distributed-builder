@@ -1,2 +1,6 @@
 ray
 ray[client]
+pyyaml
+fastapi
+uvicorn
+python-multipart
