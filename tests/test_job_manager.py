@@ -3,8 +3,8 @@ import tempfile
 import os
 import time
 
-from api.job_status import FailureKind, JobSpec, JobState, JobStatus, RetryPolicy, TaskSpec
-from domain.i_runtime import AttemptResult, Runtime
+from api.job_status import FailureKind, JobSpec, JobState, JobStatus, RetryPolicy, TaskSpec, TaskState
+from domain.i_runtime import AttemptResult, LogPart, Runtime
 from domain.job_manager import JobManager
 from domain.spec_error import InvalidJobSpec
 from worker_exec.sandbox import run_command
@@ -35,13 +35,20 @@ class ScriptedRuntime(Runtime):
     def poll(self, handle):
         return self.results.get(handle)
 
+    live = {}
+
+    def read_log(self, handle, from_offset=0):
+        lines = self.live.get(handle, [])
+        return LogPart(lines[from_offset:], max(len(lines), from_offset))
+
     def finish(self, task_id, status="OK", output="", artifacts=None, duration_s=0.0):
         self.results[task_id] = AttemptResult(status=status, output=output, node="n1",
                                               artifacts=artifacts or {}, duration_s=duration_s)
 
 
 def _t(id, *deps, **kw):
-    return TaskSpec(id=id, command="x", deps=list(deps), **kw)
+    # comando distinto por tarea: la cache no debe unir tareas que estos tests tratan por separado
+    return TaskSpec(id=id, command=f"cmd-{id}", deps=list(deps), **kw)
 
 
 class DagSchedulerTests(unittest.TestCase):
@@ -115,6 +122,57 @@ class DagSchedulerTests(unittest.TestCase):
         self.assertEqual(rest.lines, ["[a] from a"])
         self.assertTrue(rest.finished)
         self.assertEqual(self.jm.logs(job, task_id="a").lines, ["from a"])
+
+
+class LiveLogsTests(unittest.TestCase):
+    def setUp(self):
+        self.rt = ScriptedRuntime()
+        self.rt.live = {}
+        self.jm = JobManager(self.rt)
+
+    def test_running_task_serves_live_lines_by_offset(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a")]))
+        self.rt.live["a"] = ["1", "2"]
+        c = self.jm.logs(job, 0, "a")
+        self.assertEqual((c.lines, c.next_offset, c.finished, c.attempt), (["1", "2"], 2, False, 1))
+        self.rt.live["a"] = ["1", "2", "3"]
+        c = self.jm.logs(job, c.next_offset, "a")
+        self.assertEqual((c.lines, c.next_offset, c.finished), (["3"], 3, False))
+
+    def test_single_task_job_streams_without_naming_the_task(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a")]))
+        self.rt.live["a"] = ["hola"]
+        self.assertEqual(self.jm.logs(job).lines, ["hola"])
+
+    def test_switch_to_final_log_keeps_the_offset_valid(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a")]))
+        self.rt.live["a"] = ["1", "2"]
+        off = self.jm.logs(job, 0, "a").next_offset
+        self.rt.finish("a", output="1\n2\n3\n")
+        c = self.jm.logs(job, off, "a")
+        self.assertEqual((c.lines, c.next_offset, c.finished), (["3"], 3, True))
+
+    def test_pending_task_has_no_lines_and_job_view_only_has_finished_tasks(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a"), _t("b", "a")]))
+        self.rt.live["a"] = ["en vivo"]
+        self.assertEqual(self.jm.logs(job, 0, "b").lines, [])
+        self.assertEqual(self.jm.logs(job).lines, [])          # a sigue corriendo
+        self.rt.finish("a", output="fin\n")
+        self.assertEqual(self.jm.logs(job).lines, ["[a] fin"])
+
+    def test_final_log_hash_and_truncation_flag_reach_the_task_status(self):
+        job = self.jm.submit(JobSpec(tasks=[_t("a")]))
+        self.rt.results["a"] = AttemptResult(status="OK", output="x\n", log_sha256="ab" * 32,
+                                             log_truncated=True)
+        t = self.jm.get(job).tasks[0]
+        self.assertEqual((t.log_sha256, t.log_truncated), ("ab" * 32, True))
+
+    def test_runtime_without_live_logs_falls_back_to_final(self):
+        rt = FakeRuntime()
+        jm = JobManager(rt)
+        job = jm.submit(JobSpec(tasks=[_t("a")]))
+        c = jm.logs(job, 0, "a")
+        self.assertEqual((c.lines, c.finished), ([], False))
 
 
 class JobManagerTests(unittest.TestCase):
@@ -288,3 +346,62 @@ class SandboxEnvTests(unittest.TestCase):
             res = run_command(command, 10, "t", work_root=work_root,
                               env={"GREETING": "hola"})
         self.assertEqual(res.output.strip(), "hola")
+
+
+class SandboxStreamingTests(unittest.TestCase):
+    def test_output_arrives_while_the_command_is_still_running(self):
+        import threading, time
+        seen = []          # (instante, texto)
+        t0 = time.time()
+        done = threading.Event()
+
+        def run():
+            run_command("echo uno; sleep 1.5; echo dos", 10, "t",
+                        on_output=lambda s: seen.append((time.time() - t0, s)))
+            done.set()
+        threading.Thread(target=run).start()
+        time.sleep(0.8)
+        self.assertFalse(done.is_set())              # el comando sigue vivo...
+        self.assertEqual("".join(s for _, s in seen), "uno\n")   # ...y ya hay salida
+        done.wait(5)
+        self.assertEqual("".join(s for _, s in seen), "uno\ndos\n")
+
+    def test_streamed_text_equals_final_output(self):
+        chunks = []
+        res = run_command("printf 'a\\nb'; echo c >&2", 10, "t", on_output=chunks.append)
+        self.assertEqual("".join(chunks), res.output)
+        self.assertEqual(res.output, "a\nbc\n")
+
+    def test_python_is_unbuffered_by_default(self):
+        chunks = []
+        run_command("python3 -c \"print('hola'); import time; time.sleep(0.2)\"", 10, "t",
+                    on_output=chunks.append)
+        self.assertEqual("".join(chunks), "hola\n")
+
+    def test_lines_before_timeout_are_kept(self):
+        chunks = []
+        res = run_command("echo antes; sleep 30", 1, "t", on_output=chunks.append)
+        self.assertTrue(res.timed_out)
+        self.assertEqual("".join(chunks), "antes\n")
+        self.assertEqual(res.output, "antes\n")
+
+    def test_truncation_keeps_draining_and_leaves_a_marker(self):
+        from worker_exec import sandbox
+        old = sandbox.MAX_OUTPUT
+        sandbox.MAX_OUTPUT = 1000
+        try:
+            res = run_command("head -c 200000 /dev/zero | tr '\\0' x; echo", 10, "t")
+        finally:
+            sandbox.MAX_OUTPUT = old
+        self.assertEqual(res.exit_code, 0)           # no se bloqueo por la tuberia llena
+        self.assertTrue(res.truncated)
+        self.assertTrue(res.output.startswith("x" * 1000))
+        self.assertTrue(res.output.rstrip().endswith("bytes]"))
+        self.assertIn("log truncated", res.output)
+        self.assertLess(len(res.output), 1200)
+
+    def test_a_failing_sink_does_not_stop_the_command(self):
+        def boom(_):
+            raise RuntimeError("sink down")
+        res = run_command("echo a; echo b", 10, "t", on_output=boom)
+        self.assertEqual((res.exit_code, res.output), (0, "a\nb\n"))

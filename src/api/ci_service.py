@@ -10,6 +10,7 @@ class LogChunk:
     lines: List[str] = field(default_factory=list)
     next_offset: int = 0
     finished: bool = False
+    attempt: int = 0   # intento al que pertenecen las lineas; 0 en la vista de todo el job
 
     def to_dict(self) -> Dict:
         return asdict(self)

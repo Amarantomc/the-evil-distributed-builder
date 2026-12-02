@@ -10,6 +10,7 @@ Ejemplo:
         outputs: [dist]
         env: {CC: gcc}
         resources: {cpus: 2, memory: 512MB}
+        cache: false                   # opcional: ejecutar siempre (por defecto true)
       - id: test
         command: ./dist/run-tests
         deps: [compile]
@@ -53,7 +54,7 @@ _PipelineLoader.add_implicit_resolver(
 
 _JOB_KEYS = {"name", "client_request_id", "tasks"}
 _TASK_KEYS = {"id", "command", "deps", "inputs", "uses", "outputs", "env",
-              "timeout_s", "resources", "retry", "pin"}
+              "timeout_s", "resources", "cache", "retry", "pin"}
 _RES_KEYS = {"cpus", "memory"}
 _MEM_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgt]?i?b?)?\s*$", re.IGNORECASE)
 _MEM_MB = {"": 1, "m": 1, "mb": 1, "mib": 1, "g": 1024, "gb": 1024, "gib": 1024,
@@ -195,6 +196,11 @@ def _parse_task(raw: Any, i: int, errors: List[str], pending: list) -> Optional[
             errors.append(f"{where}: invalid input {item!r}")
 
     kwargs: Dict[str, Any] = {}
+    if "cache" in raw:
+        if not isinstance(raw["cache"], bool):
+            errors.append(f"{where}: `cache` must be true or false")
+        else:
+            kwargs["cache"] = raw["cache"]
     if "timeout_s" in raw:
         kwargs["timeout_s"] = raw["timeout_s"]
     retry_raw = raw.get("retry", {})

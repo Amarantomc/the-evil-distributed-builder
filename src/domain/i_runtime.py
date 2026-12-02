@@ -1,7 +1,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from api.job_status import TaskSpec
 
@@ -24,6 +24,14 @@ class AttemptResult:
     duration_s: float = 0.0
     detail: str = ""
     artifacts: Dict[str, dict] = field(default_factory=dict)  # path -> {sha256, size}
+    log_sha256: Optional[str] = None
+    log_truncated: bool = False
+
+
+@dataclass
+class LogPart:
+    lines: List[str]
+    next_offset: int
 
 
 class Runtime(ABC):
@@ -36,3 +44,15 @@ class Runtime(ABC):
 
     def poll(self, handle: str) -> Optional[AttemptResult]:
         pass
+
+    def read_log(self, handle: str, from_offset: int = 0) -> Optional[LogPart]:
+        """Lineas que el intento lleva escritas (en vivo). None si el runtime no lo ofrece."""
+        return None
+
+    def drop_log(self, handle: str) -> None:
+        """El intento termino y su log final ya esta guardado: liberar el en vivo."""
+
+    def blobs_available(self, hashes: List[str]) -> bool:
+        """Todos esos blobs siguen en el almacen. Una entrada de cache cuyos artefactos se
+        perdieron no sirve; los runtimes sin almacen no pueden saberlo y asumen que si."""
+        return True
