@@ -1,0 +1,11 @@
+## status del job terminado (6beba1da)
+no encontrado: '6beba1da'
+exit=2
+## status del job en curso (66d7fd03)
+no encontrado: '66d7fd03'
+exit=2
+## ledger para 66d7fd03:main (lo escribe el worker, no el coordinador)
+null
+## artifact store antes / despues
+{"blobs":10,"bytes":495}
+{"blobs":10,"bytes":495}

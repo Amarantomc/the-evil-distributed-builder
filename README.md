@@ -2,6 +2,8 @@
 
 A Distributed System to Build and Test projects
 
+**Entrega de la Fase 1 (prototipo con Ray):** ver [docs/fase1/](docs/fase1/README.md): arquitectura, contrato, mapa de dependencias del middleware y experimento (`experiments/fase1_ray.sh`).
+
 ## Pasos para runear y testear esta versión
 
 * **Crear la red de Docker** (una sola vez; los contenedores se hablan por ella usando su nombre)

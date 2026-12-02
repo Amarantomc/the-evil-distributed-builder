@@ -1,0 +1,77 @@
+{
+  "submit_8_jobs_s": 0.09,
+  "makespan_s": 10.12,
+  "per_node": {
+    "exp-w1": 4,
+    "exp-w2": 4
+  },
+  "states": {
+    "SUCCEEDED": 8
+  },
+  "jobs": [
+    {
+      "job": "6beba1da",
+      "node": "exp-w1",
+      "state": "SUCCEEDED",
+      "wait_in_queue_s": 0.42,
+      "starts_at_s": 0.0,
+      "ran_s": 5.02
+    },
+    {
+      "job": "d1029338",
+      "node": "exp-w1",
+      "state": "SUCCEEDED",
+      "wait_in_queue_s": 0.42,
+      "starts_at_s": 0.0,
+      "ran_s": 5.01
+    },
+    {
+      "job": "10c0f177",
+      "node": "exp-w2",
+      "state": "SUCCEEDED",
+      "wait_in_queue_s": 0.44,
+      "starts_at_s": 0.02,
+      "ran_s": 5.0
+    },
+    {
+      "job": "d520e673",
+      "node": "exp-w2",
+      "state": "SUCCEEDED",
+      "wait_in_queue_s": 0.44,
+      "starts_at_s": 0.03,
+      "ran_s": 5.0
+    },
+    {
+      "job": "3a0d456b",
+      "node": "exp-w1",
+      "state": "SUCCEEDED",
+      "wait_in_queue_s": 5.47,
+      "starts_at_s": 5.06,
+      "ran_s": 5.0
+    },
+    {
+      "job": "47cd884b",
+      "node": "exp-w1",
+      "state": "SUCCEEDED",
+      "wait_in_queue_s": 5.47,
+      "starts_at_s": 5.07,
+      "ran_s": 5.0
+    },
+    {
+      "job": "4a8aede7",
+      "node": "exp-w2",
+      "state": "SUCCEEDED",
+      "wait_in_queue_s": 5.51,
+      "starts_at_s": 5.12,
+      "ran_s": 5.0
+    },
+    {
+      "job": "1c542fbe",
+      "node": "exp-w2",
+      "state": "SUCCEEDED",
+      "wait_in_queue_s": 5.51,
+      "starts_at_s": 5.12,
+      "ran_s": 5.0
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "job_id": "2c414b36",
+  "state": "RUNNING",
+  "command": "echo nunca",
+  "name": "e2-infeasible",
+  "task_id": "big",
+  "failure_kind": "NONE",
+  "retrying": false,
+  "exit_code": null,
+  "node": null,
+  "attempts": [],
+  "submitted_at": 1796189154.6284575,
+  "finished_at": null,
+  "detail": "",
+  "artifacts": {},
+  "tasks": [
+    {
+      "id": "big",
+      "command": "echo nunca",
+      "deps": [],
+      "state": "RUNNING",
+      "failure_kind": "NONE",
+      "exit_code": null,
+      "node": null,
+      "attempts": 1,
+      "attempt_history": [],
+      "started_at": 1796189154.63369,
+      "finished_at": null,
+      "duration_s": null,
+      "detail": "",
+      "artifacts": {},
+      "log_sha256": null,
+      "log_truncated": false,
+      "cache_key": null,
+      "cached_from": null
+    }
+  ],
+  "cache_hits": 0,
+  "cache_misses": 0
+}

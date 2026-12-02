@@ -1,0 +1,24 @@
+======== Autoscaler status: 2026-12-02 05:26:35.214924 ========
+Node status
+---------------------------------------------------------------
+Active:
+ 1 node_a2373669ac7c67e2897a52a27e9216a029a0412e68903672f53d73c5
+ 1 node_371157090e6e8ce6a6d978f5f72336ac9354c2bd907003565b915a63
+ 1 node_25d8db8b060b339d3f424ae27c642b17faad34cbd86448229a5b130b
+ 1 node_f724d5cd5a9e2b8bbf7274b40425154c06a829367c6f722ae89b0372
+Pending:
+ (no pending nodes)
+Recent failures:
+ (no failures)
+
+Resources
+---------------------------------------------------------------
+Total Usage:
+ 1.0/4.0 CPU
+ 0B/7.53GiB memory
+ 496B/3.23GiB object_store_memory
+
+From request_resources:
+ (none)
+Pending Demands:
+ {'CPU': 4.0}: 1+ pending tasks/actors
