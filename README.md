@@ -4,6 +4,16 @@ A Distributed System to Build and Test projects
 
 **Entrega de la Fase 1 (prototipo con Ray):** ver [docs/fase1/](docs/fase1/README.md): arquitectura, contrato, mapa de dependencias del middleware y experimento (`experiments/fase1_ray.sh`).
 
+## Runtime propio sin Ray(worker pull)
+
+La implementación inicial del coordinador propio se activa con `CI_RUNTIME=own` al
+arrancar la API. Reutiliza el `JobManager` de dominio y ejecuta localmente con un
+worker embebido (configurable con `CI_OWN_WORKERS`):
+
+```bash
+CI_RUNTIME=own PYTHONPATH=src python -m gateway.http_api
+```
+
 ## Pasos para runear y testear esta versión
 
 * **Crear la red de Docker** (una sola vez; los contenedores se hablan por ella usando su nombre)

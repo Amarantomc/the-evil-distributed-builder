@@ -164,11 +164,16 @@ def create_app(svc: CiService, web_dir: Optional[str] = None) -> FastAPI:
 
 
 def create_default_app() -> FastAPI:
-    """App conectada a Ray. Es la `factory` que uvicorn re-importa en cada recarga."""
-    from gateway.ray_gateway import RayGateway
+    """Factory de API; CI_RUNTIME=own activa el coordinador y worker pull locales."""
+    if os.environ.get("CI_RUNTIME", "ray").lower() == "own":
+        from gateway.own_gateway import OwnGateway
+        service = OwnGateway()
+    else:
+        from gateway.ray_gateway import RayGateway
+        service = RayGateway()
 
     web = os.environ.get("CI_WEB_DIR", os.path.join(os.path.dirname(__file__), "..", "..", "web", "dist"))
-    return create_app(RayGateway(), os.path.abspath(web))
+    return create_app(service, os.path.abspath(web))
 
 
 def main() -> None:
